@@ -1,0 +1,207 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+try { process.loadEnvFile(path.join(__dirname,'.env')); } catch (err) { if(err.code !== 'ENOENT') throw err; }
+const PRICE = 30000;
+const UPI = String(process.env.UPI_ID || '').trim();
+if (!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+$/.test(UPI)) {
+  console.error('Set your valid recipient UPI_ID in .env before starting.');
+  process.exit(1);
+}
+const EVENT = {name:process.env.EVENT_NAME || 'NEW YEAR PARTY 2027', date:process.env.EVENT_DATE || '31 December 2026', venue:process.env.EVENT_VENUE || 'Venue to be announced', address:process.env.EVENT_ADDRESS || ''};
+const PORT = Number(process.env.PORT || 3000);
+const adminUser = process.env.ORGANIZER_USERNAME || 'organizer';
+const adminPassword = process.env.ORGANIZER_PASSWORD || '';
+const adminReady = adminPassword.length >= 16 && !/replace|change-this|choose-a|your.password/i.test(adminPassword);
+const mailReady = !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && !/your-|replace|example\.com/i.test(process.env.SMTP_USER+' '+process.env.SMTP_PASS));
+process.umask(0o077);
+const db = new DatabaseSync(process.env.PARTY_DB_PATH || path.join(__dirname,'party.sqlite'));
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS party_bookings_v3(
+ id TEXT PRIMARY KEY, access_hash TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+ phone TEXT NOT NULL, gender TEXT NOT NULL, food TEXT NOT NULL CHECK(food IN ('Veg','Non-Veg')),
+ amount INTEGER NOT NULL CHECK(amount=30000), status TEXT NOT NULL DEFAULT 'PENDING'
+ CHECK(status IN ('PENDING','REVIEW','PAID','CANCELLED')),
+ claimed_ref TEXT, verified_ref TEXT UNIQUE, qr_token TEXT UNIQUE,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, claimed_at TEXT, paid_at TEXT, used_at TEXT,
+ email_state TEXT NOT NULL DEFAULT 'NOT_SENT', email_sent_at TEXT, cancelled_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS party_v3_active_phone ON party_bookings_v3(phone) WHERE status != 'CANCELLED';
+CREATE INDEX IF NOT EXISTS party_v3_status ON party_bookings_v3(status);
+`);
+const get = id => db.prepare('SELECT * FROM party_bookings_v3 WHERE id=?').get(id);
+const random = (n=32) => crypto.randomBytes(n).toString('hex');
+const hash = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const same = (a,b) => {const x=Buffer.from(hash(a)),y=Buffer.from(hash(b));return crypto.timingSafeEqual(x,y);};
+const err = (status,message) => Object.assign(new Error(message),{status});
+function normalizePhone(value){
+ const raw = String(value||'').trim().replace(/[\s().-]/g,'');
+ if(/^\+91[6-9]\d{9}$/.test(raw))return raw;
+ if(/^91[6-9]\d{9}$/.test(raw))return '+'+raw;
+ if(/^[6-9]\d{9}$/.test(raw))return '+91'+raw;
+ if(/^0[6-9]\d{9}$/.test(raw))return '+91'+raw.slice(1);
+ if(/^\+[1-9]\d{7,14}$/.test(raw))return raw;
+ throw err(400,'Enter a valid mobile number with country code (e.g. +91…).');
+}
+function normalizeRef(value){const s=String(value||'').trim().replace(/\s/g,''); if(!/^\d{12}$/.test(s))throw err(400,'Enter the 12-digit UPI transaction reference (UTR/RRN) from your receipt.');return s;}
+function validated(b){
+ const name=String(b.name||'').trim(), email=String(b.email||'').trim().toLowerCase(), phone=normalizePhone(b.phone);
+ if(name.length<2||name.length>100||/[\u0000-\u001f]/.test(name))throw err(400,'Enter a valid full name.');
+ if(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||/[\r\n]/.test(email))throw err(400,'Enter a valid email address.');
+ if(!['Male','Female','Other','Prefer not to say'].includes(b.gender))throw err(400,'Select gender.');
+ if(!['Veg','Non-Veg'].includes(b.food))throw err(400,'Select Veg or Non-Veg.');
+ if(b.consent!==true)throw err(400,'Please agree to the booking data notice.');
+ return {name,email,phone,gender:b.gender,food:b.food};
+}
+function checkBooking(b){const row=get(String(b.id||''));if(!row||!same(row.access_hash,hash(b.secret||'')))throw err(404,'Booking not found on this device. Contact the organizer.');return row;}
+function publicStatus(row){return {id:row.id,status:row.status,amount:300,food:row.food,emailState:row.email_state,claimedRef:row.claimed_ref};}
+function upiUri(row){return 'upi://pay?'+new URLSearchParams({pa:UPI,pn:'New Year Party',am:'300.00',cu:'INR',tn:row.id,tr:row.id}).toString();}
+async function payDetails(row){let qr=null;try{qr=await require('qrcode').toDataURL(upiUri(row),{width:320,margin:3,errorCorrectionLevel:'M'});}catch(e){console.error('Payment QR unavailable:',e.code||e.name);}return {...publicStatus(row),upi:upiUri(row),upiId:UPI,qr};}
+function issue(b){
+ const row=get(String(b.id||''));
+ if(!row)throw err(404,'Booking does not exist.');
+ if(row.status!=='REVIEW')throw err(409,'Only a booking awaiting review can be approved.');
+ const ref=normalizeRef(b.reference);
+ if(ref!==row.claimed_ref||b.amount!==300||b.confirmed!==true)throw err(400,'Confirm the exact reference, received ₹300, and payer match in your own bank/UPI app.');
+ try{
+   const result=db.prepare("UPDATE party_bookings_v3 SET status='PAID',verified_ref=?,qr_token=?,paid_at=CURRENT_TIMESTAMP,email_state='NOT_SENT' WHERE id=? AND status='REVIEW'").run(ref,random(),row.id);
+   if(result.changes!==1)throw err(409,'Booking already changed.');
+ }catch(e){if(String(e.message).includes('UNIQUE constraint failed'))throw err(409,'This payment reference has already been used for another ticket.');throw e;}
+ return get(row.id);
+}
+const sending=new Set();
+const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function ticketText(row){return 'NYP3:'+row.qr_token;}
+function mailTransport(){
+ return require('nodemailer').createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||465),secure:String(process.env.SMTP_SECURE||'true')==='true',auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS.replace(/\s/g,'')},connectionTimeout:12000,greetingTimeout:12000,socketTimeout:20000});
+}
+async function deliver(id){
+ const row=get(id);
+ if(!row||row.status!=='PAID')throw err(409,'Only approved bookings have tickets.');
+ if(row.email_state==='SENT')return 'SENT';
+ if(sending.has(id))return 'SENDING';
+ if(!mailReady){db.prepare("UPDATE party_bookings_v3 SET email_state='NOT_CONFIGURED' WHERE id=?").run(id);return 'NOT_CONFIGURED';}
+ sending.add(id);
+ db.prepare("UPDATE party_bookings_v3 SET email_state='SENDING' WHERE id=?").run(id);
+ try{
+   const png=await require('qrcode').toBuffer(ticketText(row),{width:380,margin:3});
+   const mail=mailTransport();
+   const msg=await mail.sendMail({
+     from:process.env.EMAIL_FROM||process.env.SMTP_USER,to:row.email,
+     subject:EVENT.name+' – confirmed entry pass '+row.id,
+     text:`Hi ${row.name}, your ₹300 payment is confirmed. Booking: ${row.id}. Food: ${row.food}. Date: ${EVENT.date}. Venue: ${EVENT.venue}. Present the attached QR and your registered details at entry. One entry only; do not share this pass.`,
+     html:`<h1>${escape(EVENT.name)}</h1><h2>Payment confirmed · ₹300</h2><p>Hello ${escape(row.name)}, your entry pass is confirmed.</p><p>Booking: <b>${row.id}</b><br>Food: ${escape(row.food)}<br>Date: ${escape(EVENT.date)}<br>Venue: ${escape(EVENT.venue)}<br>${escape(EVENT.address)}</p><img alt="Your unique entry QR" width="280" src="cid:entryqr"><p>Present your QR and registered details. Only one entry is allowed. Do not share this pass.</p>`,
+     attachments:[{filename:row.id+'.png',content:png,cid:'entryqr'}]
+   });
+   if(!msg.accepted?.length)throw new Error('SMTP did not accept recipient');
+   db.prepare("UPDATE party_bookings_v3 SET email_state='SENT',email_sent_at=CURRENT_TIMESTAMP WHERE id=?").run(id);
+   return 'SENT';
+ }catch(e){console.error('Ticket email failure for '+id+': '+(e.code||e.name));db.prepare("UPDATE party_bookings_v3 SET email_state='FAILED' WHERE id=?").run(id);return 'FAILED';}
+ finally{sending.delete(id);}
+}
+// A process interruption may leave SENDING; a retry uses the same ticket.
+db.prepare("UPDATE party_bookings_v3 SET email_state='FAILED' WHERE email_state='SENDING'").run();
+const sessions=new Map(), limits=new Map();
+function rate(key, max, ms){const now=Date.now();let item=limits.get(key);if(!item||item.until<now){item={count:0,until:now+ms};limits.set(key,item);}if(++item.count>max)throw err(429,'Too many requests. Please try again later.');}
+function session(req){const token=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('party_session='))?.slice(14);const s=token&&sessions.get(token);if(!s||s<=Date.now())throw err(401,'Organizer login required.');return token;}
+setInterval(()=>{const n=Date.now();for(const [k,v] of sessions)if(v<=n)sessions.delete(k);for(const [k,v] of limits)if(v.until<=n)limits.delete(k);},60000).unref();
+const assets={'/':'index.html','/index.html':'index.html','/organizer':'organizer.html','/organizer.html':'organizer.html','/style.css':'style.css','/app.js':'app.js','/organizer.js':'organizer.js'};
+const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
+function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
+async function body(req){
+ if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')||req.headers['x-party-request']!=='1')throw err(415,'Use the website form.');
+ const chunks=[];let size=0;for await(const ch of req){size+=ch.length;if(size>20000)throw err(413,'Request too large.');chunks.push(ch);}
+ let b;try{b=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw err(400,'Invalid JSON.');}if(!b||typeof b!=='object'||Array.isArray(b))throw err(400,'Invalid request.');return b;
+}
+const server=http.createServer(async(req,res)=>{
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+ res.setHeader('X-Frame-Options','DENY');res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+ res.setHeader('Cache-Control','no-store');
+ res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+ try{
+   const url=new URL(req.url,'http://localhost'), p=url.pathname, method=req.method;
+   if((method==='GET'||method==='HEAD')&&assets[p]){
+     const name=assets[p],file=path.join(__dirname,'public',name);res.writeHead(200,{'Content-Type':mime[path.extname(name)]});if(method==='HEAD')return res.end();return res.end(fs.readFileSync(file));
+   }
+   if(method==='GET'&&p==='/api/config')return json(res,200,{event:EVENT,price:300,upiId:UPI});
+   if(method==='GET'&&p==='/api/health')return json(res,200,{ok:true});
+   if(method==='POST'&&p==='/api/bookings'){
+     rate('bookings',600,15*60000);const b=await body(req),v=validated(b),id='NYP-'+random(6).toUpperCase(),secret=random();
+     try{db.prepare('INSERT INTO party_bookings_v3(id,access_hash,name,email,phone,gender,food,amount) VALUES(?,?,?,?,?,?,?,?)').run(id,hash(secret),v.name,v.email,v.phone,v.gender,v.food,PRICE);}
+     catch(e){if(String(e.message).includes('UNIQUE constraint failed'))throw err(409,'An active booking already exists for this number. Use the original browser or contact the organizer.');throw e;}
+     return json(res,201,{...(await payDetails(get(id))),secret});
+   }
+   if(method==='POST'&&p==='/api/booking/status'){
+     rate('status',3000,15*60000);const row=checkBooking(await body(req));
+     return json(res,200,row.status==='PENDING'?await payDetails(row):publicStatus(row));
+   }
+   if(method==='POST'&&p==='/api/booking/claim'){
+     rate('claims',1200,15*60000);const b=await body(req),row=checkBooking(b),ref=normalizeRef(b.reference);
+     if(row.status!=='PENDING')throw err(409,'This booking is already awaiting review or completed.');
+     if(db.prepare('SELECT id FROM party_bookings_v3 WHERE verified_ref=?').get(ref))throw err(409,'This transaction reference has already been used.');
+     if(db.prepare("UPDATE party_bookings_v3 SET claimed_ref=?,status='REVIEW',claimed_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'").run(ref,row.id).changes!==1)throw err(409,'Booking status changed.');
+     return json(res,200,publicStatus(get(row.id)));
+   }
+   if(method==='POST'&&p==='/api/organizer/login'){
+     rate('login',30,15*60000);const b=await body(req);
+     if(!adminReady)throw err(503,'Organizer password must be configured securely on the server.');
+     if(!same(b.username,adminUser)||!same(b.password,adminPassword))throw err(401,'Incorrect username or password.');
+     const token=random();sessions.set(token,Date.now()+8*60*60000);
+     const secure=req.headers['x-forwarded-proto']==='https'||req.socket.encrypted;
+     res.setHeader('Set-Cookie','party_session='+token+'; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict'+(secure?'; Secure':''));
+     return json(res,200,{ok:true});
+   }
+   if(p.startsWith('/api/organizer/')){
+     session(req);
+     if(method==='GET'&&p==='/api/organizer/records'){
+       const rows=db.prepare('SELECT id,name,email,phone,gender,food,amount,status,claimed_ref,verified_ref,created_at,paid_at,used_at,email_state FROM party_bookings_v3 ORDER BY created_at DESC').all();
+       const stats=db.prepare("SELECT count(*) total, coalesce(sum(status='PAID'),0) paid,coalesce(sum(status='REVIEW'),0) review,coalesce(sum(status='PENDING'),0) pending,coalesce(sum(used_at IS NOT NULL),0) entered,coalesce(sum(status='PAID' AND food='Veg'),0) veg,coalesce(sum(status='PAID' AND food='Non-Veg'),0) nonveg FROM party_bookings_v3 WHERE status!='CANCELLED'").get();
+       return json(res,200,{rows,stats,mailReady,adminReady});
+     }
+     if(method==='GET'&&p==='/api/organizer/ticket'){
+       const row=get(url.searchParams.get('id')||'');
+       if(!row||row.status!=='PAID')throw err(404,'No verified ticket for this booking.');
+       const png=await require('qrcode').toBuffer(ticketText(row),{width:380,margin:3});
+       res.writeHead(200,{'Content-Type':'image/png','Content-Disposition':'attachment; filename="'+row.id+'.png"'});return res.end(png);
+     }
+     if(method==='POST'){
+       const b=await body(req);
+       if(p==='/api/organizer/test-email'){
+         if(!mailReady)throw err(503,'Configure SMTP_USER and SMTP_PASS in .env, then restart.');
+         try{await mailTransport().verify();}catch(e){console.error('SMTP check failure:',e.code||e.name);throw err(502,'SMTP verification failed. Check your app password, email address and network.');}
+         return json(res,200,{ok:true});
+       }
+       if(p==='/api/organizer/logout'){sessions.delete(session(req));res.setHeader('Set-Cookie','party_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');return json(res,200,{ok:true});}
+       if(p==='/api/organizer/approve'){const row=issue(b);const emailState=await deliver(row.id);return json(res,200,{id:row.id,status:'PAID',emailState});}
+       if(p==='/api/organizer/resend'){return json(res,200,{emailState:await deliver(String(b.id||''))});}
+       if(p==='/api/organizer/reject'){
+         if(db.prepare("UPDATE party_bookings_v3 SET status='PENDING',claimed_ref=NULL,claimed_at=NULL WHERE id=? AND status='REVIEW'").run(String(b.id||'')).changes!==1)throw err(409,'Only unapproved payment claims can be returned to pending.');
+         return json(res,200,{ok:true});
+       }
+       if(p==='/api/organizer/cancel'){
+         if(b.confirmed!==true)throw err(400,'Confirm no payment was received before cancelling.');
+         if(db.prepare("UPDATE party_bookings_v3 SET status='CANCELLED',cancelled_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('PENDING','REVIEW')").run(String(b.id||'')).changes!==1)throw err(409,'Only unpaid bookings can be cancelled.');
+         return json(res,200,{ok:true});
+       }
+       if(p==='/api/organizer/scan'){
+         const token=String(b.token||'').trim().replace(/^NYP3:/,'');
+         if(!/^[a-f0-9]{64}$/.test(token))throw err(400,'Invalid entry QR.');
+         const row=db.prepare("SELECT * FROM party_bookings_v3 WHERE qr_token=? AND status='PAID'").get(token);
+         if(!row)throw err(404,'Invalid QR: no verified paid booking.');
+         if(row.used_at)throw err(409,'ALREADY USED — '+row.id+' at '+row.used_at+' UTC');
+         // Preview first, then check attendee identity before consuming the QR.
+         if(b.admit!==true)return json(res,200,{status:'VALID',id:row.id,name:row.name,phone:row.phone,food:row.food});
+         const result=db.prepare("UPDATE party_bookings_v3 SET used_at=CURRENT_TIMESTAMP WHERE id=? AND status='PAID' AND used_at IS NULL").run(row.id);
+         if(result.changes!==1)throw err(409,'ALREADY USED — entry denied.');
+         return json(res,200,{status:'ADMITTED',id:row.id,name:row.name,phone:row.phone,food:row.food});
+       }
+     }
+   }
+   return json(res,404,{error:'Not found.'});
+ }catch(e){if(!e.status)console.error('Request failed:',e.code||e.name);if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Server error. Contact the organizer.'});else res.end();}
+});
+server.requestTimeout=45000;server.headersTimeout=15000;
+server.listen(PORT,'127.0.0.1',()=>console.log('Party ticketing app running on http://localhost:'+PORT+' | email '+(mailReady?'configured':'NOT configured')+' | organizer '+(adminReady?'configured':'NOT configured')));

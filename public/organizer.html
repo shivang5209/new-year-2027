@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organizer · New Year Party</title><link rel="stylesheet" href="/style.css"></head>
+<body><main class="shell wide">
+<header class="hero"><div class="eyebrow">ORGANIZER ACCESS</div><h1>Entry control</h1><p>Payment review · guest list · one-time QR admission</p></header>
+<section class="panel" id="loginPanel"><h2>Sign in</h2><form id="loginForm"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form></section>
+<div id="dashboard" hidden>
+ <div class="toolbar"><h2>Bookings</h2><div class="button-row"><button class="secondary" id="refresh" type="button">Refresh</button><button class="secondary" id="testEmail" type="button">Test email connection</button><button class="secondary" id="export" type="button">Export CSV</button><button class="secondary" id="logout" type="button">Sign out</button></div></div>
+ <div id="stats" class="stats"></div><div id="mailNotice" class="status wait" hidden>SMTP email is not configured. Confirmed tickets are saved, but cannot be emailed until you configure SMTP and retry the email.</div>
+ <section class="panel"><h2>Verify payment claims</h2><p class="muted">Check your own Paytm/UPI or bank statement for an actual ₹300 credit with the exact reference. Match the payer to the attendee. Never approve from a screenshot alone. Approving generates a single QR pass and attempts to email it to the registered address.</p>
+ <label>Search records<input id="search" placeholder="Name, phone, booking ID or reference"></label>
+ <label>Status<select id="filter"><option value="">All bookings</option><option value="REVIEW">Awaiting payment review</option><option value="PENDING">Pending payment</option><option value="PAID">Paid</option><option value="CANCELLED">Cancelled</option></select></label>
+ <div class="tablewrap"><table><thead><tr><th>Booking</th><th>Participant</th><th>Food</th><th>Payment</th><th>Email</th><th>Entry</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+ <section class="panel"><h2>Scan entry ticket</h2><p class="muted">Scan a ticket QR, compare the registered phone number and name with the guest, then admit. The same QR cannot be used again.</p>
+ <div id="reader" class="scanner"></div><div class="button-row"><button class="secondary" id="startCamera" type="button">Start camera</button><button class="secondary" id="stopCamera" type="button">Stop camera</button><button class="secondary" id="scanImage" type="button">Scan QR image</button><input type="file" id="qrFile" accept="image/*" hidden></div>
+ <form id="manualForm"><label>Enter QR token manually<input name="token" placeholder="NYP3:…"></label><button class="secondary" type="submit">Check ticket</button></form>
+ <div id="scanResult" class="scan-result" role="status">Waiting for a ticket.</div><button class="primary" id="admit" type="button" hidden>Identity checked · Admit guest</button></section>
+</div><div id="status" class="status" role="status" aria-live="polite"></div>
+</main><script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script><script src="/organizer.js"></script></body></html>
