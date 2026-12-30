@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 try { process.loadEnvFile(path.join(__dirname,'.env')); } catch (err) { if(err.code !== 'ENOENT') throw err; }
+const {googleClientId, googleProfile, startSheetSync} = require('./google-integrations');
 const PRICE = 30000;
 const keyId = process.env.RAZORPAY_KEY_ID || '';
 const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
@@ -14,7 +15,24 @@ const EVENT = {name:process.env.EVENT_NAME || 'NEW YEAR PARTY 2027', date:proces
 const PORT = Number(process.env.PORT || 3000);
 const adminUser = process.env.ORGANIZER_USERNAME || 'organizer';
 const adminPassword = process.env.ORGANIZER_PASSWORD || '';
-const adminReady = adminPassword.length >= 16 && !/replace|change-this|choose-a|your.password/i.test(adminPassword);
+const adminsFile = process.env.ADMIN_ACCOUNTS_FILE?.trim();
+const adminAccounts = new Map();
+if (adminsFile) {
+  if (!googleClientId) throw new Error('Set GOOGLE_CLIENT_ID before enabling individual admin accounts.');
+  const accounts = JSON.parse(fs.readFileSync(adminsFile,'utf8'));
+  if (!Array.isArray(accounts)) throw new Error('Admin accounts file must contain an array.');
+  const assignedKeys = new Set();
+  for (const account of accounts) {
+    const email = typeof account.email === 'string' ? account.email.trim().toLowerCase() : '';
+    if (!/^[^\s@]+@gmail\.com$/.test(email) || !/^[a-f0-9]{64}$/.test(account.keyHash) || adminAccounts.has(email) || assignedKeys.has(account.keyHash)) {
+      throw new Error('Admin accounts require distinct Gmail addresses and SHA-256 key hashes.');
+    }
+    adminAccounts.set(email, account.keyHash);
+    assignedKeys.add(account.keyHash);
+  }
+}
+const legacyAdminReady = !adminsFile && adminPassword.length >= 16 && !/replace|change-this|choose-a|your.password/i.test(adminPassword);
+const adminReady = adminsFile ? adminAccounts.size > 0 : legacyAdminReady;
 const mailReady = !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && !/your-|replace|example\.com/i.test(process.env.SMTP_USER+' '+process.env.SMTP_PASS));
 process.umask(0o077);
 const db = new DatabaseSync(process.env.PARTY_DB_PATH || path.join(__dirname,'party.sqlite'));
@@ -30,6 +48,12 @@ CREATE TABLE IF NOT EXISTS party_bookings_v3(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS party_v3_active_phone ON party_bookings_v3(phone) WHERE status != 'CANCELLED';
 CREATE INDEX IF NOT EXISTS party_v3_status ON party_bookings_v3(status);
+CREATE TABLE IF NOT EXISTS party_admin_login (
+ id INTEGER PRIMARY KEY,
+ email TEXT NOT NULL,
+ outcome TEXT NOT NULL CHECK(outcome IN ('ALLOWED','DENIED')),
+ attempted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS party_razorpay_orders (
  booking_id TEXT PRIMARY KEY REFERENCES party_bookings_v3(id),
  order_id TEXT NOT NULL UNIQUE
@@ -162,9 +186,9 @@ async function deliver(id){
 db.prepare("UPDATE party_bookings_v3 SET email_state='FAILED' WHERE email_state='SENDING'").run();
 const sessions=new Map(), limits=new Map();
 function rate(key, max, ms){const now=Date.now();let item=limits.get(key);if(!item||item.until<now){item={count:0,until:now+ms};limits.set(key,item);}if(++item.count>max)throw err(429,'Too many requests. Please try again later.');}
-function session(req){const token=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('party_session='))?.slice(14);const s=token&&sessions.get(token);if(!s||s<=Date.now())throw err(401,'Organizer login required.');return token;}
-setInterval(()=>{const n=Date.now();for(const [k,v] of sessions)if(v<=n)sessions.delete(k);for(const [k,v] of limits)if(v.until<=n)limits.delete(k);},60000).unref();
-const assets={'/':'index.html','/index.html':'index.html','/organizer':'organizer.html','/organizer.html':'organizer.html','/style.css':'style.css','/event.css':'event.css','/app.js':'app.js','/organizer.js':'organizer.js'};
+function session(req){const token=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('party_session='))?.slice(14);const s=token&&sessions.get(token);if(!s||s.expires<=Date.now())throw err(401,'Organizer login required.');return token;}
+setInterval(()=>{const n=Date.now();for(const [k,v] of sessions)if(v.expires<=n)sessions.delete(k);for(const [k,v] of limits)if(v.until<=n)limits.delete(k);},60000).unref();
+const assets={'/':'index.html','/index.html':'index.html','/admin':'organizer.html','/admin/':'organizer.html','/organizer':'organizer.html','/organizer.html':'organizer.html','/style.css':'style.css','/event.css':'event.css','/app.js':'app.js','/organizer.js':'organizer.js'};
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
 function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
 async function rawBody(req, limit) {
@@ -184,20 +208,35 @@ async function body(req){
  try{b=JSON.parse(raw.toString('utf8'));}catch{throw err(400,'Invalid JSON.');}if(!b||typeof b!=='object'||Array.isArray(b))throw err(400,'Invalid request.');return b;
 }
 const server=http.createServer(async(req,res)=>{
+ res.setHeader('Cross-Origin-Opener-Policy','same-origin-allow-popups');
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
  res.setHeader('X-Frame-Options','DENY');res.setHeader('Cross-Origin-Resource-Policy','same-origin');
  res.setHeader('Cache-Control','no-store');
- res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://unpkg.com https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+ res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://unpkg.com https://checkout.razorpay.com https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com https://accounts.google.com/gsi/; frame-src https://*.razorpay.com https://accounts.google.com/gsi/; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
  try{
    const url=new URL(req.url,'http://localhost'), p=url.pathname, method=req.method;
    if((method==='GET'||method==='HEAD')&&assets[p]){
      const name=assets[p],file=path.join(__dirname,'public',name);res.writeHead(200,{'Content-Type':mime[path.extname(name)]});if(method==='HEAD')return res.end();return res.end(fs.readFileSync(file));
    }
-   if(method==='GET'&&p==='/api/config')return json(res,200,{event:EVENT,price:PRICE/100,checkoutReady});
+   if(method==='GET'&&p==='/api/config')return json(res,200,{event:EVENT,price:PRICE/100,checkoutReady,googleClientId});
    if(method==='GET'&&p==='/api/health')return json(res,200,{ok:true});
+   if(method==='POST'&&p==='/api/google/profile'){
+     rate('google-profile',600,900000);
+     const {credential}=await body(req);
+     const profile=await googleProfile(credential);
+     if (!profile) throw err(401,'Google sign-in could not be verified. Please try again.');
+     return json(res,200,profile);
+   }
    if(method==='POST'&&p==='/api/bookings'){
      if(!checkoutReady)throw err(503,'Test checkout is being set up. Please try again later.');
-     rate('bookings',600,15*60000);const b=await body(req),v=validated(b),id='NYP-'+random(6).toUpperCase(),secret=random();
+     rate('bookings',600,15*60000);
+     const b=await body(req);
+     if (b.googleCredential !== undefined) {
+       const profile=await googleProfile(b.googleCredential);
+       if (!profile) throw err(401,'Google sign-in expired. Sign in again or enter your details manually.');
+       b.email=profile.email;
+     }
+     const v=validated(b),id='NYP-'+random(6).toUpperCase(),secret=random();
      try{db.prepare('INSERT INTO party_bookings_v3(id,access_hash,name,email,phone,gender,food,amount) VALUES(?,?,?,?,?,?,?,?)').run(id,hash(secret),v.name,v.email,v.phone,v.gender,v.food,PRICE);}
      catch(e){if(String(e.message).includes('UNIQUE constraint failed'))throw err(409,'An active booking already exists for this number. Use the original browser or contact the organizer.');throw e;}
      return json(res,201,{...publicStatus(get(id)),secret});
@@ -237,21 +276,43 @@ const server=http.createServer(async(req,res)=>{
      }
      return json(res,200,{ok:true});
    }
+   if(method==='GET'&&p==='/api/organizer/config'){
+     return json(res,200,{googleClientId:adminsFile ? googleClientId : '',legacy:legacyAdminReady,ready:adminReady});
+   }
    if(method==='POST'&&p==='/api/organizer/login'){
-     rate('login',30,15*60000);const b=await body(req);
-     if(!adminReady)throw err(503,'Organizer password must be configured securely on the server.');
-     if(!same(b.username,adminUser)||!same(b.password,adminPassword))throw err(401,'Incorrect username or password.');
-     const token=random();sessions.set(token,Date.now()+8*60*60000);
+     rate('login',120,15*60000);
+     const b=await body(req);
+     if(!adminReady)throw err(503,'Admin access has not been set up.');
+     let identity=adminUser;
+     if (adminsFile) {
+       const profile=await googleProfile(b.credential);
+       const email=profile?.email.toLowerCase();
+       if (!email || !adminAccounts.has(email)) throw err(401,'Google account or admin access key is incorrect.');
+       rate('admin-key:'+email,12,15*60000);
+       const valid=typeof b.accessKey==='string' && /^[a-f0-9]{64}$/.test(b.accessKey) && same(hash(b.accessKey),adminAccounts.get(email));
+       db.prepare('INSERT INTO party_admin_login(email,outcome) VALUES(?,?)').run(email,valid?'ALLOWED':'DENIED');
+       if (!valid) throw err(401,'Google account or admin access key is incorrect.');
+       identity=email;
+     } else {
+       rate('legacy-login',30,15*60000);
+       if(!same(b.username,adminUser)||!same(b.password,adminPassword))throw err(401,'Incorrect username or password.');
+     }
+     const token=random();
+     sessions.set(token,{expires:Date.now()+8*60*60000,identity});
      const secure=req.headers['x-forwarded-proto']==='https'||req.socket.encrypted;
      res.setHeader('Set-Cookie','party_session='+token+'; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict'+(secure?'; Secure':''));
      return json(res,200,{ok:true});
    }
    if(p.startsWith('/api/organizer/')){
-     session(req);
+     const admin=sessions.get(session(req));
+     if(method==='GET'&&p==='/api/organizer/login-activity'){
+       const attempts=db.prepare('SELECT email,outcome,attempted_at FROM party_admin_login ORDER BY id DESC LIMIT 30').all();
+       return json(res,200,{identity:admin.identity,attempts});
+     }
      if(method==='GET'&&p==='/api/organizer/records'){
        const rows=db.prepare('SELECT id,name,email,phone,gender,food,amount,status,claimed_ref,verified_ref,created_at,paid_at,used_at,email_state FROM party_bookings_v3 ORDER BY created_at DESC').all();
        const stats=db.prepare("SELECT count(*) total, coalesce(sum(status='PAID'),0) paid,coalesce(sum(status='REVIEW'),0) review,coalesce(sum(status='PENDING'),0) pending,coalesce(sum(used_at IS NOT NULL),0) entered,coalesce(sum(status='PAID' AND food='Veg'),0) veg,coalesce(sum(status='PAID' AND food='Non-Veg'),0) nonveg FROM party_bookings_v3 WHERE status!='CANCELLED'").get();
-       return json(res,200,{rows,stats,mailReady,adminReady});
+       return json(res,200,{rows:rows.map(row=>({...row,has_razorpay_order:!!orderFor(row.id)})),stats,mailReady,adminReady,identity:admin.identity});
      }
      if(method==='GET'&&p==='/api/organizer/ticket'){
        const row=get(url.searchParams.get('id')||'');
@@ -297,4 +358,5 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){if(!e.status)console.error('Request failed:',e.code||e.name);if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Server error. Contact the organizer.'});else res.end();}
 });
 server.requestTimeout=45000;server.headersTimeout=15000;
+startSheetSync(() => db.prepare('SELECT id,name,email,food,status,created_at FROM party_bookings_v3 ORDER BY created_at,id').all());
 server.listen(PORT,'127.0.0.1',()=>console.log('Party ticketing app running on http://localhost:'+PORT+' | Razorpay test checkout '+(checkoutReady?'configured':'NOT configured')+' | email '+(mailReady?'configured':'NOT configured')+' | organizer '+(adminReady?'configured':'NOT configured')));

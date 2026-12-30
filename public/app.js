@@ -4,6 +4,53 @@ const storageKey = 'newyear-razorpay-booking';
 let booking;
 let eventName;
 let ready = false;
+let googleCredential;
+
+function initGoogle(clientId) {
+  const loader = document.createElement('script');
+  loader.src = 'https://accounts.google.com/gsi/client';
+  loader.onload = () => {
+    const google = window.google?.accounts?.id;
+    if (!google) return;
+    google.initialize({
+      client_id: clientId,
+      callback: async ({credential}) => {
+        try {
+          const profile = await api('google/profile', {credential});
+          const form = $('bookingForm');
+          googleCredential = credential;
+          if (!form.elements.name.value && profile.name) form.elements.name.value = profile.name;
+          form.elements.email.value = profile.email;
+          form.elements.email.readOnly = true;
+          $('googleAccount').textContent = 'Signed in as ' + profile.email;
+          $('googleAccount').hidden = false;
+          $('googleReset').hidden = false;
+          $('googleButton').hidden = true;
+          notice('');
+        } catch (error) {
+          notice(error.message, 'error');
+        }
+      }
+    });
+    $('googleSignUp').hidden = false;
+    google.renderButton($('googleButton'), {
+      theme: 'outline', size: 'large', text: 'signup_with',
+      width: Math.min(320, $('googleSignUp').clientWidth)
+    });
+  };
+  document.head.append(loader);
+}
+
+$('googleReset').addEventListener('click', () => {
+  googleCredential = undefined;
+  const email = $('bookingForm').elements.email;
+  email.readOnly = false;
+  email.value = '';
+  $('googleAccount').hidden = true;
+  $('googleReset').hidden = true;
+  $('googleButton').hidden = false;
+  email.focus();
+});
 
 function notice(message, type = '') {
   $('status').textContent = message;
@@ -54,7 +101,7 @@ $('bookingForm').addEventListener('submit', async event => {
   $('register').disabled = true;
   const data = Object.fromEntries(new FormData(event.currentTarget));
   try {
-    const result = await api('bookings', {...data, consent: data.consent === 'on'});
+    const result = await api('bookings', {...data, consent: data.consent === 'on', googleCredential});
     booking = {id: result.id, secret: result.secret};
     try {
       localStorage.setItem(storageKey, JSON.stringify(booking));
@@ -141,6 +188,7 @@ $('reset').addEventListener('click', () => {
     if (!ready) notice('Test checkout is being set up.', 'wait');
     try { booking = JSON.parse(localStorage.getItem(storageKey)); } catch {}
     if (booking) await refresh();
+    else if (config.googleClientId) initGoogle(config.googleClientId);
   } catch (error) {
     notice(error.message, 'error');
   }

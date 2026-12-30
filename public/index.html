@@ -26,6 +26,11 @@
       <p class="test-note">Test checkout · No real charge</p>
       <h2 id="bookingTitle">Book your ticket</h2>
       <form id="bookingForm">
+        <div id="googleSignUp" class="google-signup" hidden>
+          <div id="googleButton"></div>
+          <p id="googleAccount" class="muted" hidden></p>
+          <button id="googleReset" class="secondary" type="button" hidden>Use another email</button>
+        </div>
         <label>Full name<input name="name" autocomplete="name" minlength="2" maxlength="100" required></label>
         <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <div class="form-pair">

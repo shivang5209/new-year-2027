@@ -1,9 +1,25 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Organizer · New Year Party</title><link rel="stylesheet" href="/style.css"></head>
 <body><main class="shell wide">
-<header class="hero"><div class="eyebrow">ORGANIZER ACCESS</div><h1>Entry control</h1><p>Payment review · guest list · one-time QR admission</p></header>
-<section class="panel" id="loginPanel"><h2>Sign in</h2><form id="loginForm"><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form></section>
+<header class="hero"><div class="eyebrow">ORGANIZER ACCESS</div><h1>Admin access</h1><p>Bookings and QR admission</p></header>
+<section class="panel" id="loginPanel"><h2>Sign in</h2>
+<div id="adminGoogle" hidden>
+ <p class="muted">Sign in with your approved Gmail account, then enter your individual access key.</p>
+ <div id="adminGoogleButton"></div>
+ <form id="adminKeyForm" hidden>
+  <p class="muted" id="adminGoogleEmail"></p>
+  <label>Admin access key<input name="accessKey" type="password" autocomplete="current-password" maxlength="64" required></label>
+  <button class="primary" type="submit">Open admin dashboard</button>
+ </form>
+</div>
+<p class="muted" id="adminSetup" hidden>Admin access is waiting for configuration.</p>
+<form id="loginForm" hidden><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in</button></form></section>
 <div id="dashboard" hidden>
+ <p class="muted" id="signedInAs"></p>
+ <details class="panel" id="loginActivity" hidden>
+  <summary>Recent admin sign-ins</summary>
+  <ul id="loginAttempts"></ul>
+ </details>
  <div class="toolbar"><h2>Bookings</h2><div class="button-row"><button class="secondary" id="refresh" type="button">Refresh</button><button class="secondary" id="testEmail" type="button">Test email connection</button><button class="secondary" id="export" type="button">Export CSV</button><button class="secondary" id="logout" type="button">Sign out</button></div></div>
  <div id="stats" class="stats"></div><div id="mailNotice" class="status wait" hidden>SMTP email is not configured. Confirmed tickets are saved, but cannot be emailed until you configure SMTP and retry the email.</div>
  <section class="panel"><h2>Verify payment claims</h2><p class="muted">Check your own Paytm/UPI or bank statement for an actual ₹300 credit with the exact reference. Match the payer to the attendee. Never approve from a screenshot alone. Approving generates a single QR pass and attempts to email it to the registered address.</p>

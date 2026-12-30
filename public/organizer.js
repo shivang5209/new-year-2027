@@ -1,10 +1,12 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let rows=[],candidate=null,scanner=null,scanning=false,busy=false;
+let adminCredential;
 const say=(s,type='')=>{$('status').textContent=s;$('status').className='status '+type;};
 async function api(url,data){
  const opt=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Party-Request':'1'},body:JSON.stringify(data)};
- const r=await fetch('/api/organizer/'+url,{...opt,cache:'no-store'});const d=await r.json();if(!r.ok){if(r.status===401&&url!=='login')showLogin();throw Error(d.error||'Request failed.');}return d;
+ const path=url==='google-profile'?'/api/google/profile':'/api/organizer/'+url;
+ const r=await fetch(path,{...opt,cache:'no-store'});const d=await r.json();if(!r.ok){if(r.status===401&&url!=='login')showLogin();throw Error(d.error||'Request failed.');}return d;
 }
 function showLogin(){$('loginPanel').hidden=false;$('dashboard').hidden=true;rows=[];candidate=null;stopCamera();}
 function cell(tr,text){const td=document.createElement('td');td.textContent=text??'—';tr.append(td);return td;}
@@ -31,7 +33,7 @@ function renderRows(){
     });
     action(actions,'Return to pending',()=>{if(confirm('Return this unverified claim to pending?'))change('reject',{id:r.id},'Claim returned to pending.');});
   }
-  if(['PENDING','REVIEW'].includes(r.status))action(actions,'Cancel unpaid',()=>{if(confirm('Have you confirmed no funds were received for this booking? Cancel and release its phone number?'))change('cancel',{id:r.id,confirmed:true},'Unpaid booking cancelled.');},'danger');
+  if(['PENDING','REVIEW'].includes(r.status) && !r.has_razorpay_order)action(actions,'Cancel unpaid',()=>{if(confirm('Have you confirmed no funds were received for this booking? Cancel and release its phone number?'))change('cancel',{id:r.id,confirmed:true},'Unpaid booking cancelled.');},'danger');
   if(r.status==='PAID'){
     if(r.email_state!=='SENT')action(actions,'Retry email',()=>change('resend',{id:r.id},mailMessage));
     action(actions,'QR backup',()=>{if(confirm('Download the existing entry QR for '+r.name+'? Send it only to the registered attendee.'))location.href='/api/organizer/ticket?id='+encodeURIComponent(r.id);});
@@ -43,7 +45,7 @@ function renderRows(){
 async function refresh(){
  const d=await api('records');rows=d.rows;$('loginPanel').hidden=true;$('dashboard').hidden=false;$('mailNotice').hidden=d.mailReady;
  $('stats').replaceChildren();
- for(const [label,value] of [['Active bookings',d.stats.total],['Paid',d.stats.paid],['Awaiting review',d.stats.review],['Entered',d.stats.entered],['Confirmed revenue','₹'+d.stats.paid*300],['Veg paid',d.stats.veg],['Non-Veg paid',d.stats.nonveg]]){const div=document.createElement('div');div.className='stat';const b=document.createElement('b'),span=document.createElement('span');b.textContent=value;span.textContent=label;div.append(b,span);$('stats').append(div);}
+ for(const [label,value] of [['Active bookings',d.stats.total],['Paid',d.stats.paid],['Awaiting review',d.stats.review],['Entered',d.stats.entered],['Recorded payments','₹'+d.stats.paid*300],['Veg paid',d.stats.veg],['Non-Veg paid',d.stats.nonveg]]){const div=document.createElement('div');div.className='stat';const b=document.createElement('b'),span=document.createElement('span');b.textContent=value;span.textContent=label;div.append(b,span);$('stats').append(div);}
  renderRows();
 }
 $('loginForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{await api('login',Object.fromEntries(new FormData(e.target)));e.target.reset();await refresh();say('','');}catch(e){say(e.message,'error');}finally{b.disabled=false;}});
@@ -70,4 +72,75 @@ $('startCamera').onclick=async()=>{if(scanning)return;try{scanner=newScanner();l
 $('stopCamera').onclick=stopCamera;
 $('scanImage').onclick=()=>$('qrFile').click();
 $('qrFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await stopCamera();scanner=newScanner();const decoded=await scanner.scanFile(f,true);await checkTicket(decoded);scanner.clear();}catch{scanText('Unable to read image. Try a clear QR image or manual token.','error');}finally{e.target.value='';}};
+async function setupAdminLogin() {
+ const config=await api('config');
+ $('adminSetup').hidden=config.ready;
+ $('loginForm').hidden=!config.legacy;
+ if (!config.googleClientId || !config.ready) return;
+ $('adminGoogle').hidden=false;
+ $('loginActivity').hidden=false;
+ const loader=document.createElement('script');
+ loader.src='https://accounts.google.com/gsi/client';
+ loader.onerror=()=>say('Google sign-in could not load. Refresh to retry.','error');
+ loader.onload=()=>{
+  const google=window.google?.accounts?.id;
+  if (!google) return;
+  google.initialize({
+   client_id:config.googleClientId,
+   callback:async ({credential})=>{
+    try {
+     const profile=await api('google-profile',{credential});
+     adminCredential=credential;
+     $('adminGoogleEmail').textContent=profile.email;
+     $('adminKeyForm').hidden=false;
+     $('adminKeyForm').elements.accessKey.focus();
+     say('');
+    } catch(error) {
+     adminCredential=undefined;
+     $('adminKeyForm').hidden=true;
+     say(error.message,'error');
+    }
+   }
+  });
+  google.renderButton($('adminGoogleButton'),{theme:'outline',size:'large',text:'signin_with'});
+ };
+ document.head.append(loader);
+}
+
+$('adminKeyForm').addEventListener('submit',async event=>{
+ event.preventDefault();
+ const form=event.currentTarget;
+ const button=form.querySelector('button');
+ button.disabled=true;
+ try {
+  await api('login',{credential:adminCredential,accessKey:form.elements.accessKey.value.trim()});
+  adminCredential=undefined;
+  form.reset();
+  form.hidden=true;
+  await refresh();
+  say('');
+ } catch(error) {
+  say(error.message,'error');
+ } finally {
+  button.disabled=false;
+ }
+});
+
+$('loginActivity').addEventListener('toggle',async event=>{
+ if (!event.currentTarget.open) return;
+ try {
+  const {attempts}=await api('login-activity');
+  const list=$('loginAttempts');
+  list.replaceChildren();
+  for(const attempt of attempts){
+   const item=document.createElement('li');
+   item.textContent=attempt.email+' · '+attempt.outcome+' · '+attempt.attempted_at+' UTC';
+   list.append(item);
+  }
+  if(!attempts.length)list.textContent='No individual admin sign-ins have been recorded.';
+ } catch(error) {
+  say(error.message,'error');
+ }
+});
+setupAdminLogin().catch(error=>say(error.message,'error'));
 refresh().catch(()=>showLogin());
