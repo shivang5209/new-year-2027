@@ -1,25 +1,16 @@
-# New Year Party Ticketing — v3
+# New Year Party 2027
 
-Complete mobile-friendly event registration, ₹300 direct UPI payment, Veg/Non-Veg food selection, organizer review, QR ticket email and one-time entry control. Runs on Node.js 24+ with SQLite. 
+The site sells one ₹300 ticket per booking through Razorpay Test Mode. A captured payment issues a single-use entry QR and triggers the ticket email. The organizer page handles attendee records, email retries and admission.
 
-## Run locally
+## Run the test site
 
-1. Install Node.js 24 or newer.
-2. Run `npm install`.
-3. Copy `.env.example` to `.env`. Enter your actual recipient UPI_ID, event details and a strong unique organizer password (at least 16 characters). Configure SMTP to send QR ticket emails. Keep these values private. Generate a password locally with `node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"`.
-4. Run `npm start`.
-5. Visit http://localhost:3000 for registration and http://localhost:3000/organizer for organizer access.
+1. Use Node.js 24 or newer and run `npm install`.
+2. Copy `.env.example` to `.env`. Set the event details, Razorpay test key ID and secret from the same key pair, and an organizer password of at least 16 characters. Configure SMTP to send test tickets to addresses you control.
+3. Run `npm start`. Open http://localhost:3000 for registration and http://localhost:3000/organizer for organizer access.
+4. Run `npm test` for local tests with simulated payments and email.
 
-## Test
+## AWS EC2
 
-Run `npm test`. Tests use a temporary SQLite database. Email and QR adapters are simulated in the email test. Verify the real email, payment and scanning flow before accepting public bookings.
+Run the app as a single service on EC2, with a persistent SQLite database outside the checkout directory and an HTTPS reverse proxy forwarding to `127.0.0.1:3000`. Keep `.env` and the database out of GitHub. Back up the database before deploying over an existing installation. Keep test data separate from any live event database.
 
-## Payment and admission
-
-Payment requests are ₹300. Customers submit a UPI reference; the organizer must verify the actual credit, amount, reference and payer in their bank or UPI app before approval. Only then does the app generate a unique ticket and attempt email delivery. The entry checker verifies the registered phone/name and atomically marks admission. Duplicate phone bookings and duplicate verified references are blocked. QR backup and retries use the same ticket. Phone/email ownership is not OTP-verified; QR tickets may be forwarded so identity confirmation is necessary. Real payments, email delivery and app launch depend on external services. 
-
-## Deployment and private data
-
-The app binds to localhost (127.0.0.1); both the server and tunnel must run for temporary public access. A GitHub repository stores source code; publishing to GitHub does not host the Node server. Use private repository visibility. Customer data and organizer credentials do not belong in GitHub. SQLite data, exported CSV, .env, backup folders and tokens are ignored. Migrate or back up the database separately and securely. The example configuration has no real payment recipient or login credentials. 
-
-See README-UPGRADE.md for detailed guest and organizer instructions. The included upgrade installer is for existing Mac installations, not required for a fresh checkout; after using it, set UPI_ID in .env before starting.
+In Razorpay Test Mode, set up the `payment.captured` webhook at `https://YOUR_HOST/api/razorpay/webhook` and configure the same webhook secret in `RAZORPAY_WEBHOOK_SECRET`. The webhook recovers captures even when guests close their browsers. Test successful, failed and closed checkout flows, ticket email delivery and one-time admission on the deployed instance. This revision accepts Razorpay test keys only.

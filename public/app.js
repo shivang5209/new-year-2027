@@ -1,53 +1,147 @@
 'use strict';
-const $=id=>document.getElementById(id);
-const form=$('bookingForm'), claim=$('claimForm');
-const KEY='nyp-v3-booking';
-let creds=null, current=null, busy=false;
-try{creds=JSON.parse(localStorage.getItem(KEY)||'null');}catch{}
-const say=(s,type='')=>{$('status').textContent=s;$('status').className='status '+type;};
-async function api(url,data){
- const opt=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Party-Request':'1'},body:JSON.stringify(data)};
- const r=await fetch(url,{...opt,cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed.');return d;
+const $ = id => document.getElementById(id);
+const storageKey = 'newyear-razorpay-booking';
+let booking;
+let eventName;
+let ready = false;
+
+function notice(message, type = '') {
+  $('status').textContent = message;
+  $('status').className = 'status ' + type;
 }
-function display(d){
- current=d; $('registration').hidden=true;$('payment').hidden=d.status!=='PENDING';$('bookingStatus').hidden=d.status==='PENDING';
- if(d.status==='PENDING'){
-   $('bookingId').textContent=d.id;$('bookingFood').textContent=d.food;$('upiId').textContent=d.upiId;
-   $('paymentQr').hidden=!d.qr;$('noQr').hidden=!!d.qr;if(d.qr)$('paymentQr').src=d.qr;
-   return;
- }
- $('stateLabel').textContent=d.status==='PAID'?'PAYMENT CONFIRMED':d.status==='REVIEW'?'AWAITING VERIFICATION':'BOOKING CLOSED';
- $('stateTitle').textContent=d.status==='PAID'?'You’re booked!':d.status==='REVIEW'?'Payment submitted':'Booking cancelled';
- $('stateId').textContent=d.id;
- $('stateMessage').textContent=d.status==='REVIEW'?'The organizer must verify your ₹300 receipt. Do not pay again. Refresh this page to check the result.':d.status==='PAID'?(d.emailState==='SENT'?'Your unique entry QR was accepted by the email service. Check your inbox and spam folder. Do not share the QR.':'Your payment is confirmed. Email delivery is pending; contact the organizer if the pass has not arrived.'):'Contact the organizer if money was deducted.';
- $('newBooking').hidden=!['PAID','CANCELLED'].includes(d.status);
+
+async function api(route, data) {
+  const options = data === undefined ? {} : {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Party-Request': '1'},
+    body: JSON.stringify(data)
+  };
+  const response = await fetch('/api/' + route, options);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
 }
-async function resume(){if(!creds)return;try{display(await api('/api/booking/status',creds));say('');}catch(e){say(e.message,'error');}}
-(async()=>{ $('payButton').disabled=true;try{const d=await api('/api/config');$('eventName').textContent=d.event.name;$('eventDate').textContent=d.event.date;$('eventVenue').textContent=[d.event.venue,d.event.address].filter(Boolean).join(' · ');if(creds)await resume();}catch(e){say('Could not connect to the booking server. Refresh and try again.','error');}finally{$('payButton').disabled=false;}})();
-form.addEventListener('submit',async e=>{
- e.preventDefault();if(busy||!form.reportValidity())return;
- if(creds)return resume();busy=true;$('payButton').disabled=true;say('Saving your booking…','wait');
- try{
-   const d=Object.fromEntries(new FormData(form));d.consent=form.elements.consent.checked;
-   const result=await api('/api/bookings',d);creds={id:result.id,secret:result.secret};
-   try{localStorage.setItem(KEY,JSON.stringify(creds));}catch{say('Keep this page open; this browser could not save your booking.','wait');}
-   display(result);if(localStorageAvailable())say('Booking saved. Complete the payment below.','success');
-   $('payment').scrollIntoView({behavior:'smooth'});
- }catch(err){say(err.message,'error');}finally{busy=false;$('payButton').disabled=false;}
+
+function showBooking(result) {
+  $('bookingForm').hidden = true;
+  $('bookingStatus').hidden = false;
+  $('bookingId').textContent = result.id;
+  const paid = result.status === 'PAID';
+  const pending = result.status === 'PENDING';
+  $('bookingTitle').textContent = paid ? 'Your ticket is confirmed' : pending ? 'Complete your booking' : 'Booking status';
+  $('pay').hidden = !pending;
+  $('pay').disabled = !ready;
+  $('refresh').hidden = !pending && (!paid || result.emailState === 'SENT');
+  $('reset').hidden = result.status !== 'CANCELLED';
+  const messages = {
+    PENDING: 'Pay for one ticket through Razorpay test checkout.',
+    PAID: result.emailState === 'SENT' ? 'Your entry QR ticket was sent to your registered email.' :
+      'Your entry ticket is confirmed. Contact the organizer if the ticket email hasn’t arrived.',
+    REVIEW: 'Contact the organizer about this booking.',
+    CANCELLED: 'This booking was cancelled.'
+  };
+  $('paymentMessage').textContent = messages[result.status];
+}
+
+async function refresh() {
+  const result = await api('booking/status', booking);
+  showBooking(result);
+  return result;
+}
+
+$('bookingForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('register').disabled = true;
+  const data = Object.fromEntries(new FormData(event.currentTarget));
+  try {
+    const result = await api('bookings', {...data, consent: data.consent === 'on'});
+    booking = {id: result.id, secret: result.secret};
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(booking));
+    } catch {
+      notice('Keep this tab open to return to your booking.', 'wait');
+    }
+    showBooking(result);
+  } catch (error) {
+    notice(error.message, 'error');
+  } finally {
+    $('register').disabled = !ready;
+  }
 });
-function localStorageAvailable(){try{return !!localStorage.getItem(KEY);}catch{return false;}}
-$('copyUpi').onclick=async()=>{try{await navigator.clipboard.writeText(current.upiId);say('UPI ID copied.','success');}catch{say('Copy the UPI ID shown above manually.','wait');}};
-document.querySelectorAll('[data-app]').forEach(el=>el.addEventListener('click',()=>{
- if(!current?.upi||current.status!=='PENDING')return;
- const android=/Android/i.test(navigator.userAgent),ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
- const kind=el.dataset.app,params=current.upi.split('?')[1],packages={gpay:'com.google.android.apps.nbu.paisa.user',paytm:'net.one97.paytm',phonepe:'com.phonepe.app'};
- say('If the app does not open, use the QR or copy the UPI ID. Return here after payment.','wait');
- if(android&&packages[kind])location.href='intent://pay?'+params+'#Intent;scheme=upi;package='+packages[kind]+';end';
- else if(ios&&kind==='gpay')location.href='gpay://upi/pay?'+params;
- else if((android||ios)&&kind==='upi')location.href=current.upi;
- else say('Open '+el.textContent+' on your phone and use the QR or copy the UPI ID.','wait');
-}));
-claim.addEventListener('submit',async e=>{e.preventDefault();if(busy||!claim.reportValidity())return;busy=true;const btn=claim.querySelector('button');btn.disabled=true;say('Submitting reference…','wait');try{display(await api('/api/booking/claim',{...creds,reference:claim.elements.reference.value}));say('Submitted for organizer review.','success');}catch(e){say(e.message,'error');}finally{busy=false;btn.disabled=false;}});
-$('refresh').onclick=resume;
-$('newBooking').onclick=()=>{if(!confirm('Only start another booking for a different attendee. Keep your existing booking ID.'))return;try{localStorage.removeItem(KEY);}catch{}creds=null;current=null;form.reset();claim.reset();$('registration').hidden=false;$('payment').hidden=true;$('bookingStatus').hidden=true;say('');};
-window.addEventListener('pageshow',()=>{if(creds&&current?.status==='REVIEW')resume();});
+
+$('pay').addEventListener('click', async () => {
+  const button = $('pay');
+  button.disabled = true;
+  notice('');
+  try {
+    if (!window.Razorpay) throw new Error('Checkout could not load. Refresh this page and try again.');
+    if ((await refresh()).status !== 'PENDING') return;
+    button.disabled = true;
+    const order = await api('booking/order', booking);
+    const checkout = new window.Razorpay({
+      key: order.keyId,
+      order_id: order.orderId,
+      amount: order.amount,
+      currency: order.currency,
+      name: eventName,
+      description: 'New Year entry ticket',
+      theme: {color: '#25332b'},
+      handler: async response => {
+        try {
+          const result = await api('booking/verify', {...booking, ...response});
+          showBooking(result);
+          notice(result.status === 'PAID' ? '' : 'Payment is processing. Use Check payment status before paying again.', 'wait');
+        } catch (error) {
+          notice(error.message + ' Use Check payment status before paying again.', 'error');
+        } finally {
+          button.disabled = !ready;
+        }
+      },
+      modal: {ondismiss: () => {
+        button.disabled = !ready;
+        refresh().catch(error => notice(error.message, 'error'));
+      }}
+    });
+    checkout.open();
+  } catch (error) {
+    notice(error.message, 'error');
+    button.disabled = !ready;
+  }
+});
+
+$('refresh').addEventListener('click', async () => {
+  $('refresh').disabled = true;
+  try {
+    const result = await refresh();
+    notice(result.status === 'PENDING' ? 'No captured payment yet.' : '', 'wait');
+  } catch (error) {
+    notice(error.message, 'error');
+  } finally {
+    $('refresh').disabled = false;
+  }
+});
+
+$('reset').addEventListener('click', () => {
+  try { localStorage.removeItem(storageKey); } catch {}
+  location.reload();
+});
+
+(async () => {
+  try {
+    const config = await api('config');
+    eventName = config.event.name;
+    $('eventName').textContent = eventName === 'NEW YEAR PARTY 2027' ? 'New Year Party 2027' : eventName;
+    $('eventDate').textContent = config.event.date;
+    $('eventVenue').textContent = config.event.venue;
+    $('eventAddress').textContent = config.event.address;
+    $('eventAddress').hidden = !config.event.address;
+    $('price').textContent = '₹' + config.price;
+    ready = config.checkoutReady;
+    $('register').disabled = !ready;
+    if (!ready) notice('Test checkout is being set up.', 'wait');
+    try { booking = JSON.parse(localStorage.getItem(storageKey)); } catch {}
+    if (booking) await refresh();
+  } catch (error) {
+    notice(error.message, 'error');
+  }
+})();

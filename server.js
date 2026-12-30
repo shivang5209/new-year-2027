@@ -6,11 +6,10 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 try { process.loadEnvFile(path.join(__dirname,'.env')); } catch (err) { if(err.code !== 'ENOENT') throw err; }
 const PRICE = 30000;
-const UPI = String(process.env.UPI_ID || '').trim();
-if (!/^[a-zA-Z0-9._-]+@[a-zA-Z0-9._-]+$/.test(UPI)) {
-  console.error('Set your valid recipient UPI_ID in .env before starting.');
-  process.exit(1);
-}
+const keyId = process.env.RAZORPAY_KEY_ID || '';
+const keySecret = process.env.RAZORPAY_KEY_SECRET || '';
+const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || '';
+const checkoutReady = /^rzp_test_[a-zA-Z0-9]+$/.test(keyId) && !!keySecret;
 const EVENT = {name:process.env.EVENT_NAME || 'NEW YEAR PARTY 2027', date:process.env.EVENT_DATE || '31 December 2026', venue:process.env.EVENT_VENUE || 'Venue to be announced', address:process.env.EVENT_ADDRESS || ''};
 const PORT = Number(process.env.PORT || 3000);
 const adminUser = process.env.ORGANIZER_USERNAME || 'organizer';
@@ -31,6 +30,10 @@ CREATE TABLE IF NOT EXISTS party_bookings_v3(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS party_v3_active_phone ON party_bookings_v3(phone) WHERE status != 'CANCELLED';
 CREATE INDEX IF NOT EXISTS party_v3_status ON party_bookings_v3(status);
+CREATE TABLE IF NOT EXISTS party_razorpay_orders (
+ booking_id TEXT PRIMARY KEY REFERENCES party_bookings_v3(id),
+ order_id TEXT NOT NULL UNIQUE
+);
 `);
 const get = id => db.prepare('SELECT * FROM party_bookings_v3 WHERE id=?').get(id);
 const random = (n=32) => crypto.randomBytes(n).toString('hex');
@@ -58,8 +61,61 @@ function validated(b){
 }
 function checkBooking(b){const row=get(String(b.id||''));if(!row||!same(row.access_hash,hash(b.secret||'')))throw err(404,'Booking not found on this device. Contact the organizer.');return row;}
 function publicStatus(row){return {id:row.id,status:row.status,amount:300,food:row.food,emailState:row.email_state,claimedRef:row.claimed_ref};}
-function upiUri(row){return 'upi://pay?'+new URLSearchParams({pa:UPI,pn:'New Year Party',am:'300.00',cu:'INR',tn:row.id,tr:row.id}).toString();}
-async function payDetails(row){let qr=null;try{qr=await require('qrcode').toDataURL(upiUri(row),{width:320,margin:3,errorCorrectionLevel:'M'});}catch(e){console.error('Payment QR unavailable:',e.code||e.name);}return {...publicStatus(row),upi:upiUri(row),upiId:UPI,qr};}
+const orderFor = id => db.prepare('SELECT order_id FROM party_razorpay_orders WHERE booking_id=?').get(id)?.order_id;
+const creatingOrders = new Map();
+
+async function razorpay(endpoint, data) {
+ if (!checkoutReady) throw err(503,'Test checkout is being set up. Please try again later.');
+ const response = await fetch('https://api.razorpay.com/v1/' + endpoint, {
+   method: data ? 'POST' : 'GET',
+   headers: {
+     Authorization: 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64'),
+     'Content-Type': 'application/json'
+   },
+   body: data ? JSON.stringify(data) : undefined,
+   signal: AbortSignal.timeout(8000),
+   redirect: 'error'
+ }).catch(() => null);
+ if (!response?.ok) throw err(502,'Could not reach Razorpay checkout. Please try again.');
+ return response.json();
+}
+
+async function createOrder(row) {
+ if (row.status !== 'PENDING') throw err(409,'This booking is no longer awaiting payment.');
+ const saved = orderFor(row.id);
+ if (saved) return saved;
+ if (!creatingOrders.has(row.id)) {
+   const creation = (async () => {
+     const order = await razorpay('orders', {amount:row.amount,currency:'INR',receipt:row.id});
+     if (!/^order_[a-zA-Z0-9]+$/.test(order.id) || order.amount !== row.amount || order.currency !== 'INR') {
+       throw err(502,'Razorpay returned an invalid order.');
+     }
+     db.prepare('INSERT INTO party_razorpay_orders(booking_id,order_id) VALUES(?,?)').run(row.id,order.id);
+     return order.id;
+   })().finally(() => creatingOrders.delete(row.id));
+   creatingOrders.set(row.id, creation);
+ }
+ return creatingOrders.get(row.id);
+}
+
+const signature = (secret, content) => crypto.createHmac('sha256',secret).update(content).digest('hex');
+
+async function confirmCapture(row, paymentId) {
+ const orderId = orderFor(row.id);
+ if (row.status === 'PAID') return publicStatus(row);
+ if (row.status !== 'PENDING' || !orderId) return publicStatus(row);
+ const payments = paymentId
+   ? [await razorpay('payments/' + paymentId)]
+   : (await razorpay('orders/' + orderId + '/payments')).items;
+ const payment = payments.find(p => p.order_id === orderId && p.amount === row.amount &&
+   p.currency === 'INR' && p.status === 'captured' && /^pay_[a-zA-Z0-9]+$/.test(p.id) &&
+   (!paymentId || p.id === paymentId));
+ if (!payment) return publicStatus(get(row.id));
+ db.prepare("UPDATE party_bookings_v3 SET status='PAID',verified_ref=?,qr_token=?,paid_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'")
+   .run(payment.id,random(),row.id);
+ await deliver(row.id);
+ return publicStatus(get(row.id));
+}
 function issue(b){
  const row=get(String(b.id||''));
  if(!row)throw err(404,'Booking does not exist.');
@@ -108,42 +164,78 @@ const sessions=new Map(), limits=new Map();
 function rate(key, max, ms){const now=Date.now();let item=limits.get(key);if(!item||item.until<now){item={count:0,until:now+ms};limits.set(key,item);}if(++item.count>max)throw err(429,'Too many requests. Please try again later.');}
 function session(req){const token=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('party_session='))?.slice(14);const s=token&&sessions.get(token);if(!s||s<=Date.now())throw err(401,'Organizer login required.');return token;}
 setInterval(()=>{const n=Date.now();for(const [k,v] of sessions)if(v<=n)sessions.delete(k);for(const [k,v] of limits)if(v.until<=n)limits.delete(k);},60000).unref();
-const assets={'/':'index.html','/index.html':'index.html','/organizer':'organizer.html','/organizer.html':'organizer.html','/style.css':'style.css','/app.js':'app.js','/organizer.js':'organizer.js'};
+const assets={'/':'index.html','/index.html':'index.html','/organizer':'organizer.html','/organizer.html':'organizer.html','/style.css':'style.css','/event.css':'event.css','/app.js':'app.js','/organizer.js':'organizer.js'};
 const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8'};
 function json(res,code,data){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
+async function rawBody(req, limit) {
+ const chunks=[];
+ let size=0;
+ for await(const chunk of req){
+   size+=chunk.length;
+   if(size>limit)throw err(413,'Request too large.');
+   chunks.push(chunk);
+ }
+ return Buffer.concat(chunks);
+}
 async function body(req){
  if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')||req.headers['x-party-request']!=='1')throw err(415,'Use the website form.');
- const chunks=[];let size=0;for await(const ch of req){size+=ch.length;if(size>20000)throw err(413,'Request too large.');chunks.push(ch);}
- let b;try{b=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw err(400,'Invalid JSON.');}if(!b||typeof b!=='object'||Array.isArray(b))throw err(400,'Invalid request.');return b;
+ let b;
+ const raw = await rawBody(req,20000);
+ try{b=JSON.parse(raw.toString('utf8'));}catch{throw err(400,'Invalid JSON.');}if(!b||typeof b!=='object'||Array.isArray(b))throw err(400,'Invalid request.');return b;
 }
 const server=http.createServer(async(req,res)=>{
  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
  res.setHeader('X-Frame-Options','DENY');res.setHeader('Cross-Origin-Resource-Policy','same-origin');
  res.setHeader('Cache-Control','no-store');
- res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+ res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' https://unpkg.com https://checkout.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.razorpay.com; frame-src https://*.razorpay.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
  try{
    const url=new URL(req.url,'http://localhost'), p=url.pathname, method=req.method;
    if((method==='GET'||method==='HEAD')&&assets[p]){
      const name=assets[p],file=path.join(__dirname,'public',name);res.writeHead(200,{'Content-Type':mime[path.extname(name)]});if(method==='HEAD')return res.end();return res.end(fs.readFileSync(file));
    }
-   if(method==='GET'&&p==='/api/config')return json(res,200,{event:EVENT,price:300,upiId:UPI});
+   if(method==='GET'&&p==='/api/config')return json(res,200,{event:EVENT,price:PRICE/100,checkoutReady});
    if(method==='GET'&&p==='/api/health')return json(res,200,{ok:true});
    if(method==='POST'&&p==='/api/bookings'){
+     if(!checkoutReady)throw err(503,'Test checkout is being set up. Please try again later.');
      rate('bookings',600,15*60000);const b=await body(req),v=validated(b),id='NYP-'+random(6).toUpperCase(),secret=random();
      try{db.prepare('INSERT INTO party_bookings_v3(id,access_hash,name,email,phone,gender,food,amount) VALUES(?,?,?,?,?,?,?,?)').run(id,hash(secret),v.name,v.email,v.phone,v.gender,v.food,PRICE);}
      catch(e){if(String(e.message).includes('UNIQUE constraint failed'))throw err(409,'An active booking already exists for this number. Use the original browser or contact the organizer.');throw e;}
-     return json(res,201,{...(await payDetails(get(id))),secret});
+     return json(res,201,{...publicStatus(get(id)),secret});
    }
    if(method==='POST'&&p==='/api/booking/status'){
      rate('status',3000,15*60000);const row=checkBooking(await body(req));
-     return json(res,200,row.status==='PENDING'?await payDetails(row):publicStatus(row));
+     return json(res,200,await confirmCapture(row));
    }
-   if(method==='POST'&&p==='/api/booking/claim'){
-     rate('claims',1200,15*60000);const b=await body(req),row=checkBooking(b),ref=normalizeRef(b.reference);
-     if(row.status!=='PENDING')throw err(409,'This booking is already awaiting review or completed.');
-     if(db.prepare('SELECT id FROM party_bookings_v3 WHERE verified_ref=?').get(ref))throw err(409,'This transaction reference has already been used.');
-     if(db.prepare("UPDATE party_bookings_v3 SET claimed_ref=?,status='REVIEW',claimed_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDING'").run(ref,row.id).changes!==1)throw err(409,'Booking status changed.');
-     return json(res,200,publicStatus(get(row.id)));
+   if(method==='POST'&&p==='/api/booking/order'){
+     rate('orders',1200,900000);
+     const row=checkBooking(await body(req)), orderId=await createOrder(row);
+     return json(res,200,{orderId,keyId,amount:row.amount,currency:'INR'});
+   }
+   if(method==='POST'&&p==='/api/booking/verify'){
+     rate('verify',1200,900000);
+     const b=await body(req), row=checkBooking(b), orderId=orderFor(row.id);
+     if (!orderId || b.razorpay_order_id !== orderId || !/^pay_[a-zA-Z0-9]+$/.test(b.razorpay_payment_id) ||
+       !same(signature(keySecret,orderId+'|'+b.razorpay_payment_id),b.razorpay_signature)) {
+       throw err(400,'Payment verification failed.');
+     }
+     return json(res,200,await confirmCapture(row,b.razorpay_payment_id));
+   }
+   if(method==='POST'&&p==='/api/razorpay/webhook'){
+     if(!webhookSecret || !checkoutReady)throw err(404,'Not found.');
+     const raw=await rawBody(req,100000);
+     if(!same(signature(webhookSecret,raw),req.headers['x-razorpay-signature']))throw err(401,'Invalid webhook signature.');
+     let event;
+     try { event=JSON.parse(raw); } catch { throw err(400,'Invalid webhook.'); }
+     const payment=event?.payload?.payment?.entity;
+     if(event?.event==='payment.captured' && /^pay_[a-zA-Z0-9]+$/.test(payment?.id)){
+       const order=db.prepare('SELECT booking_id FROM party_razorpay_orders WHERE order_id=?').get(payment.order_id);
+       if(order){
+         const result=await confirmCapture(get(order.booking_id),payment.id);
+         if(result.status!=='PAID')throw err(503,'Waiting for captured payment.');
+         if(result.emailState!=='SENT')await deliver(order.booking_id);
+       }
+     }
+     return json(res,200,{ok:true});
    }
    if(method==='POST'&&p==='/api/organizer/login'){
      rate('login',30,15*60000);const b=await body(req);
@@ -182,6 +274,7 @@ const server=http.createServer(async(req,res)=>{
          return json(res,200,{ok:true});
        }
        if(p==='/api/organizer/cancel'){
+         if(creatingOrders.has(String(b.id||'')) || orderFor(String(b.id||'')))throw err(409,'Bookings with an open Razorpay order cannot be cancelled here.');
          if(b.confirmed!==true)throw err(400,'Confirm no payment was received before cancelling.');
          if(db.prepare("UPDATE party_bookings_v3 SET status='CANCELLED',cancelled_at=CURRENT_TIMESTAMP WHERE id=? AND status IN ('PENDING','REVIEW')").run(String(b.id||'')).changes!==1)throw err(409,'Only unpaid bookings can be cancelled.');
          return json(res,200,{ok:true});
@@ -204,4 +297,4 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){if(!e.status)console.error('Request failed:',e.code||e.name);if(!res.headersSent)json(res,e.status||500,{error:e.status?e.message:'Server error. Contact the organizer.'});else res.end();}
 });
 server.requestTimeout=45000;server.headersTimeout=15000;
-server.listen(PORT,'127.0.0.1',()=>console.log('Party ticketing app running on http://localhost:'+PORT+' | email '+(mailReady?'configured':'NOT configured')+' | organizer '+(adminReady?'configured':'NOT configured')));
+server.listen(PORT,'127.0.0.1',()=>console.log('Party ticketing app running on http://localhost:'+PORT+' | Razorpay test checkout '+(checkoutReady?'configured':'NOT configured')+' | email '+(mailReady?'configured':'NOT configured')+' | organizer '+(adminReady?'configured':'NOT configured')));

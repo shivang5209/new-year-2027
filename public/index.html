@@ -1,31 +1,56 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#100b19"><title>New Year Party 2027 | Book your entry</title><link rel="stylesheet" href="/style.css"></head>
-<body><main class="shell">
-<header class="hero">
- <div class="eyebrow">NEW YEAR'S EVE</div><h1 id="eventName">NEW YEAR PARTY 2027</h1><p id="eventDate">31 December 2026</p><p id="eventVenue">Venue to be announced</p>
- <div class="price">₹300 <span>per person · food included</span></div>
-</header>
-<section class="panel" id="registration"><h2>Register for your entry</h2><p class="muted">One registration and entry pass per mobile number.</p>
-<form id="bookingForm">
- <label>Full name<input name="name" autocomplete="name" minlength="2" maxlength="100" placeholder="Your full name" required></label>
- <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required></label>
- <label>Mobile number<input name="phone" type="tel" autocomplete="tel" maxlength="24" placeholder="+91 98765 43210" required><small>Include the country code for international numbers.</small></label>
- <label>Gender<select name="gender" required><option value="">Select gender</option><option>Male</option><option>Female</option><option>Other</option><option>Prefer not to say</option></select></label>
- <fieldset><legend>Food preference</legend><div class="food"><label><input type="radio" name="food" value="Veg" required><span class="dot veg"></span><span>Veg<small>Vegetarian</small></span></label><label><input type="radio" name="food" value="Non-Veg" required><span class="dot nonveg"></span><span>Non-Veg<small>Non-vegetarian</small></span></label></div></fieldset>
- <label class="check"><input type="checkbox" name="consent" required><span>I agree that the organizer may store my booking details, contact information, payment reference and entry record to manage this event and prevent duplicate entries.</span></label>
- <button type="submit" class="primary" id="payButton">Continue to payment · ₹300</button>
- <p class="tiny">Do not enter your UPI PIN or bank credentials on this website.</p>
-</form></section>
-<section class="panel" id="payment" hidden>
- <div class="overline">PAYMENT</div><h2>Pay ₹300</h2><p class="muted">Booking <strong id="bookingId"></strong> · <span id="bookingFood"></span></p>
- <div class="qrbox"><img id="paymentQr" alt="Scan to pay ₹300 via UPI" width="260" height="260" hidden><p id="noQr" class="muted" hidden>QR not available. Use the UPI ID below.</p></div>
- <div class="upi"><span id="upiId"></span><button type="button" class="secondary" id="copyUpi">Copy UPI ID</button></div>
- <p class="tiny">Check the recipient name in your payment app before paying. If an app doesn't open, scan this QR on another device or pay manually using the UPI ID and booking ID as the note.</p>
- <div class="apps"><button type="button" class="gpay" data-app="gpay">Google Pay</button><button type="button" class="paytm" data-app="paytm">Paytm</button><button type="button" class="phonepe" data-app="phonepe">PhonePe</button><button type="button" data-app="upi" class="secondary">Other UPI apps</button></div>
- <hr><h3>Already paid?</h3><p class="muted">Return from your UPI app and submit the 12-digit transaction reference from your receipt. Please do not pay twice.</p>
- <form id="claimForm"><label>UPI transaction reference / UTR<input name="reference" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" placeholder="12-digit reference" required></label><button class="primary" type="submit">Submit payment for verification</button></form>
-</section>
-<section class="panel" id="bookingStatus" hidden><div class="overline" id="stateLabel"></div><h2 id="stateTitle"></h2><p class="muted" id="stateMessage"></p><p>Booking ID: <strong id="stateId"></strong></p><button class="secondary" id="refresh" type="button">Refresh booking status</button><button class="secondary" id="newBooking" type="button" hidden>Start another booking</button></section>
-<div id="status" class="status" role="status" aria-live="polite"></div>
-<footer>Keep your booking ID and transaction receipt. Tickets are emailed only after the organizer confirms the payment.</footer>
-</main><script src="/app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111516">
+  <title>New Year Party 2027</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/event.css">
+  <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body class="event-page">
+  <main class="event-layout">
+    <header class="event-poster">
+      <p class="event-date" id="eventDate">31 December 2026</p>
+      <h1 id="eventName">New Year Party 2027</h1>
+      <p id="eventVenue">Venue to be announced</p>
+      <p id="eventAddress" hidden></p>
+      <div class="ticket-price">
+        <span>Entry ticket<small>Food included</small></span>
+        <strong id="price">₹300</strong>
+      </div>
+    </header>
+    <section class="panel event-panel" aria-labelledby="bookingTitle">
+      <p class="test-note">Test checkout · No real charge</p>
+      <h2 id="bookingTitle">Book your ticket</h2>
+      <form id="bookingForm">
+        <label>Full name<input name="name" autocomplete="name" minlength="2" maxlength="100" required></label>
+        <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <div class="form-pair">
+          <label>Mobile number<input name="phone" type="tel" autocomplete="tel" maxlength="24" required></label>
+          <label>Gender<select name="gender" required><option value="">Select</option><option>Male</option><option>Female</option><option>Other</option><option>Prefer not to say</option></select></label>
+        </div>
+        <fieldset>
+          <legend>Food preference</legend>
+          <div class="food">
+            <label><input type="radio" name="food" value="Veg" required>Vegetarian</label>
+            <label><input type="radio" name="food" value="Non-Veg" required>Non-vegetarian</label>
+          </div>
+        </fieldset>
+        <label class="check"><input type="checkbox" name="consent" required><span>I agree to the organizer using my details to manage my booking and event entry.</span></label>
+        <button class="primary" id="register" disabled>Continue to payment</button>
+      </form>
+      <div id="bookingStatus" hidden>
+        <p>Booking <strong id="bookingId"></strong></p>
+        <p class="muted" id="paymentMessage"></p>
+        <button class="primary" id="pay" type="button">Pay with Razorpay</button>
+        <button class="secondary" id="refresh" type="button">Check payment status</button>
+        <button class="secondary" id="reset" type="button" hidden>Start another booking</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

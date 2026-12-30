@@ -1,0 +1,82 @@
+.event-page {
+  --text: #fff4dc;
+  --muted: #c3bbae;
+  --line: #3d413d;
+  --accent: #efc880;
+  --panel: #191e1e;
+  background: #111516;
+  font-family: system-ui, sans-serif;
+}
+.event-layout {
+  width: min(1100px, calc(100% - 40px));
+  margin: auto;
+  padding: clamp(26px, 8vh, 92px) 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+  align-items: stretch;
+}
+.event-poster {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 550px;
+  padding: clamp(27px, 5vw, 58px);
+  border: 1px solid #68614b;
+  border-radius: 26px;
+  background:
+    radial-gradient(ellipse at 70% 7%, #e8b375 0%, #a56b40 10%, transparent 43%),
+    repeating-radial-gradient(ellipse at 70% 7%, transparent 0 18px, #ffe3a128 19px 20px, transparent 21px 31px),
+    linear-gradient(160deg, #2d3428, #1c2523 63%, #131b19);
+}
+.event-date {
+  font-size: .8rem;
+  color: #f0d09e;
+  text-transform: uppercase;
+  letter-spacing: .16em;
+}
+.event-poster h1 {
+  max-width: 11ch;
+  font: 400 clamp(3rem, 7.2vw, 6.1rem)/.9 Georgia, serif;
+  letter-spacing: -.06em;
+  margin: 5px 0 22px;
+  text-transform: capitalize;
+  text-wrap: balance;
+}
+.event-poster p:not(.event-date) { margin: 0 0 7px; color: #dfd8c5; }
+.ticket-price {
+  border-top: 1px dashed #b0a08286;
+  margin-top: 30px;
+  padding-top: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.ticket-price strong { font: 400 2.5rem/1 Georgia, serif; color: #f0d09e; }
+.ticket-price small { font-size: .8rem; }
+.event-panel { margin: 0; padding: clamp(24px, 4vw, 44px); border-radius: 26px; }
+.event-panel h2 { font: 400 clamp(2.1rem, 4vw, 3rem)/1.05 Georgia, serif; }
+.event-panel label { color: var(--text); }
+.event-panel input:not([type=radio]):not([type=checkbox]), .event-panel select {
+  background: #111616;
+  border-color: #545953;
+  font-size: 16px;
+}
+.event-panel :is(input, select, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.event-panel .food label { background: #161b1a; }
+.event-panel .food label:has(input:checked) { background: #3c3222; }
+.event-panel .primary { background: #efc880; color: #211809; min-height: 48px; }
+.event-panel .secondary, .event-panel .status { background: #252c2b; border-color: var(--line); }
+.event-panel .secondary { margin-top: 10px; }
+.test-note { color: #f0d09e; margin: 0 0 14px; font-size: .82rem; }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-pair label { margin: 0; }
+@media (max-width: 750px) {
+  .event-layout { grid-template-columns: 1fr; width: min(520px, calc(100% - 28px)); }
+  .event-poster { min-height: 360px; }
+}
+@media (max-width: 360px) {
+  .form-pair { grid-template-columns: 1fr; }
+  .event-panel .food label { font-size: .72rem; }
+}
