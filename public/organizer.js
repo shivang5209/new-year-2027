@@ -26,14 +26,16 @@ function renderRows(){
   const ref=document.createElement('small');ref.textContent=r.verified_ref||r.claimed_ref||'No reference';p.append(ref);
   cell(tr,r.email_state);cell(tr,r.used_at?'Used at '+r.used_at+' UTC':'Not used');const actions=cell(tr,'');actions.className='row-actions';
   if(r.status==='REVIEW'){
-    action(actions,'Approve ₹300',()=>{
-      const reference=prompt('In your bank/Paytm app, find the ₹300 credit for '+r.name+' ('+r.phone+'). Enter the exact 12-digit reference you verified.');if(!reference)return;
-      if(!confirm('I checked my own account and confirmed the actual ₹300 credit, reference '+reference+', and payer matches '+r.name+'. Issue entry ticket?'))return;
-      change('approve',{id:r.id,reference,amount:300,confirmed:true},mailMessage);
+    const count=r.checkoutQuantity||1, amount=r.amount/100*count, total='₹'+amount.toLocaleString('en-IN');
+    action(actions,'Approve '+total,()=>{
+      const reference=prompt('Find the '+total+' credit in the receiving account. Enter the exact 12-digit UPI reference.');if(!reference)return;
+      const label=count===1 ? 'this entry ticket' : 'all '+count+' entry tickets';
+      if(!confirm('I verified the full '+total+' credit and matched the reference '+reference+' to this booking. Issue '+label+'?'))return;
+      change('approve',{id:r.id,reference,amount,confirmed:true},mailMessage);
     });
     action(actions,'Return to pending',()=>{if(confirm('Return this unverified claim to pending?'))change('reject',{id:r.id},'Claim returned to pending.');});
   }
-  if(['PENDING','REVIEW'].includes(r.status) && !r.has_razorpay_order)action(actions,'Cancel unpaid',()=>{if(confirm('Have you confirmed no funds were received for this booking? Cancel and release its phone number?'))change('cancel',{id:r.id,confirmed:true},'Unpaid booking cancelled.');},'danger');
+  if(['PENDING','REVIEW'].includes(r.status) && !r.has_razorpay_order)action(actions,'Cancel unpaid',()=>{if(confirm('Cancel this unpaid booking and release its mobile numbers? For a group checkout, this cancels all tickets in that checkout.'))change('cancel',{id:r.id,confirmed:true},'Unpaid booking cancelled.');},'danger');
   if(r.status==='PAID'){
     if(r.email_state!=='SENT')action(actions,'Retry email',()=>change('resend',{id:r.id},mailMessage));
     action(actions,'QR backup',()=>{if(confirm('Download the existing entry QR for '+r.name+'? Send it only to the registered attendee.'))location.href='/api/organizer/ticket?id='+encodeURIComponent(r.id);});
@@ -72,13 +74,34 @@ $('startCamera').onclick=async()=>{if(scanning)return;try{scanner=newScanner();l
 $('stopCamera').onclick=stopCamera;
 $('scanImage').onclick=()=>$('qrFile').click();
 $('qrFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await stopCamera();scanner=newScanner();const decoded=await scanner.scanFile(f,true);await checkTicket(decoded);scanner.clear();}catch{scanText('Unable to read image. Try a clear QR image or manual token.','error');}finally{e.target.value='';}};
+async function useAdminGoogleCredential({credential}) {
+ try {
+  const profile=await api('google-profile',{credential});
+  adminCredential=credential;
+  $('adminGoogleEmail').textContent=profile.email;
+  $('adminKeyForm').hidden=false;
+  $('adminKeyForm').elements.accessKey.focus();
+  say('');
+ } catch(error) {
+  adminCredential=undefined;
+  $('adminKeyForm').hidden=true;
+  say(error.message,'error');
+ }
+}
+
 async function setupAdminLogin() {
  const config=await api('config');
  $('adminSetup').hidden=config.ready;
  $('loginForm').hidden=!config.legacy;
- if (!config.googleClientId || !config.ready) return;
+ if ((!config.googleClientId && !config.firebaseConfig) || !config.ready) return;
  $('adminGoogle').hidden=false;
  $('loginActivity').hidden=false;
+ if (config.firebaseConfig) {
+  const {mountGoogleButton}=await import('/firebase-signin.js');
+  mountGoogleButton($('adminGoogleButton'),config.firebaseConfig,'Sign in with Google',
+    useAdminGoogleCredential,message=>say(message,'error'));
+  return;
+ }
  const loader=document.createElement('script');
  loader.src='https://accounts.google.com/gsi/client';
  loader.onerror=()=>say('Google sign-in could not load. Refresh to retry.','error');
@@ -87,20 +110,7 @@ async function setupAdminLogin() {
   if (!google) return;
   google.initialize({
    client_id:config.googleClientId,
-   callback:async ({credential})=>{
-    try {
-     const profile=await api('google-profile',{credential});
-     adminCredential=credential;
-     $('adminGoogleEmail').textContent=profile.email;
-     $('adminKeyForm').hidden=false;
-     $('adminKeyForm').elements.accessKey.focus();
-     say('');
-    } catch(error) {
-     adminCredential=undefined;
-     $('adminKeyForm').hidden=true;
-     say(error.message,'error');
-    }
-   }
+   callback:useAdminGoogleCredential
   });
   google.renderButton($('adminGoogleButton'),{theme:'outline',size:'large',text:'signin_with'});
  };

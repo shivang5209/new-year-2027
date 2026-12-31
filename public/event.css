@@ -92,3 +92,20 @@
 
 .google-signup { margin: 18px 0; }
 .google-signup .muted { margin: 0; overflow-wrap: anywhere; }
+
+.entry-ticket { margin: 16px 0 0; width: min(100%, 260px); }
+.entry-ticket img { display: block; width: 100%; height: auto; border-radius: 12px; background: white; }
+.entry-ticket figcaption { margin-top: 8px; color: var(--muted); font-size: .85rem; }
+#accountTickets { margin: 12px 0; }
+
+.order-total { display: flex; justify-content: space-between; align-items: center; color: var(--muted); margin: 0; }
+.order-total strong { color: var(--text); font-size: 1.25rem; }
+.group-guest { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.group-guest legend { padding: 0 5px; color: var(--accent); }
+#singleGuest, #groupFields { margin: 16px 0; }
+
+.manual-payment { margin: 16px 0 20px; }
+.manual-payment h3 { margin: 0 0 8px; font-size: 1.15rem; }
+.payment-qr { display: block; width: min(100%, 280px); margin: 12px 0; }
+.payment-qr img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.payment-qr-download { display: inline-block; border-radius: 10px; padding: 12px 16px; text-decoration: none; font-weight: 650; }

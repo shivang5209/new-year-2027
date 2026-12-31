@@ -1,18 +1,36 @@
 'use strict';
 
 const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+const firebaseSettings = {
+  apiKey: process.env.FIREBASE_API_KEY?.trim(),
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN?.trim(),
+  projectId: process.env.FIREBASE_PROJECT_ID?.trim(),
+  appId: process.env.FIREBASE_APP_ID?.trim()
+};
+const firebaseConfig = Object.values(firebaseSettings).every(Boolean) ? firebaseSettings : null;
 const spreadsheetId = process.env.GOOGLE_SHEETS_ID?.trim() || '';
 const sheetName = process.env.GOOGLE_SHEETS_TAB?.trim() || 'Registrations';
 const sheetsReady = Boolean(spreadsheetId && process.env.GOOGLE_APPLICATION_CREDENTIALS);
 let identityClient;
+let firebaseAuth;
 
 async function googleProfile(credential) {
-  if (!googleClientId || typeof credential !== 'string' || credential.length > 12000) {
+  if ((!firebaseConfig && !googleClientId) || typeof credential !== 'string' || credential.length > 12000) {
     return null;
   }
-  const {OAuth2Client} = require('google-auth-library');
-  identityClient ??= new OAuth2Client(googleClientId);
   try {
+    if (firebaseConfig) {
+      if (!firebaseAuth) {
+        const {initializeApp} = require('firebase-admin/app');
+        const {getAuth} = require('firebase-admin/auth');
+        firebaseAuth = getAuth(initializeApp({projectId: firebaseConfig.projectId}, 'party-auth'));
+      }
+      const profile = await firebaseAuth.verifyIdToken(credential);
+      if (profile.firebase?.sign_in_provider !== 'google.com' || !profile.email_verified || !profile.email) return null;
+      return {name: profile.name || '', email: profile.email};
+    }
+    const {OAuth2Client} = require('google-auth-library');
+    identityClient ??= new OAuth2Client(googleClientId);
     const ticket = await identityClient.verifyIdToken({idToken: credential, audience: googleClientId});
     const profile = ticket.getPayload();
     if (!profile?.sub || !profile.email_verified || !profile.email) return null;
@@ -79,4 +97,4 @@ function startSheetSync(readRegistrations) {
   setInterval(sync, 60000).unref();
 }
 
-module.exports = {googleClientId, googleProfile, startSheetSync};
+module.exports = {googleClientId, firebaseConfig, googleProfile, startSheetSync};

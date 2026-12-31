@@ -93,3 +93,17 @@ Local tests passed for payment verification, duplicate callbacks, email behavior
 - Provide /admin as the organizer sign-in page. Each admin signs in with an approved Gmail account and enters a unique private access key. Guest Google sign-up does not grant admin permissions.
 - Store the allowlist and key hashes outside the repository. Verify the Google credential and the key on the server before issuing an admin session. Support revoking individual access by removing the account and restarting the app.
 - Authorized admins share access to the same bookings, exports, and admission records. Show the current signed-in identity and recent successful or denied key checks for approved accounts. Never record an access key or Google token.
+- Guests can retrieve paid QR tickets from any device by signing in with the Google account matching the booking email. The server verifies that identity before showing the original QR. A browser with the original booking can also show the QR. Unpaid bookings and other accounts cannot retrieve it.
+
+## Group ticket checkout
+
+- One buyer can purchase one to eight tickets. The price stays ₹300 per person. Four tickets total ₹1,200 in a single Razorpay order.
+- For a group, collect the buyer email and each guest's name, email, mobile number, gender preference, and meal choice. The buyer does not need to be a guest. Keep the one-active-booking-per-mobile rule for each guest, and reject the whole submission if any mobile number is a duplicate.
+- Only after verifying the full captured order amount, confirm all guest tickets together. Email each guest a different QR and admit each guest separately. Replayed payment events must not send duplicate tickets.
+- When signed in with the buyer's verified Google email, show all their group's paid tickets. A guest who signs in with their own verified Google email can see only their own tickets unless they are also the buyer.
+
+## Manual payment QR
+
+- Show the organizer-supplied payment QR unchanged and the total based on the selected ticket quantity. Keep payment and attendee entry QR codes distinct.
+- Collect the guest details and the 12-digit reference after payment. Show that the booking is awaiting review. QR confirmation emails are sent only after an organizer verifies the transfer amount and reference in the receiving account and approves the booking.
+- Treat manual QR payments as a separate booking dataset. Keep the registration and Google ticket lookup optional and preserve per-guest one-time admission. A static QR by itself does not produce a payment webhook.

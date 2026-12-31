@@ -7,7 +7,6 @@
   <title>New Year Party 2027</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/event.css">
-  <script defer src="https://checkout.razorpay.com/v1/checkout.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body class="event-page">
@@ -23,14 +22,29 @@
       </div>
     </header>
     <section class="panel event-panel" aria-labelledby="bookingTitle">
-      <p class="test-note">Test checkout · No real charge</p>
+      <p class="test-note" id="checkoutMode" hidden>Test checkout · No real charge</p>
       <h2 id="bookingTitle">Book your ticket</h2>
+        <div class="form-pair" id="quantityPanel">
+          <label>Number of tickets<select id="ticketQuantity"><option value="1">1 ticket</option></select></label>
+          <p class="order-total">Total <strong id="orderTotal">₹300</strong></p>
+        </div>
+      <section id="manualPayment" class="manual-payment" aria-labelledby="manualPaymentTitle" hidden>
+        <h3 id="manualPaymentTitle">Scan to pay <span id="manualTotal">₹300</span></h3>
+        <p class="muted">Pay the exact total and keep the 12-digit UPI reference from your receipt.</p>
+        <a id="paymentQrLink" class="payment-qr" target="_blank" rel="noopener">
+          <img id="paymentQr" alt="Organizer’s UPI payment QR code">
+        </a>
+        <a id="paymentQrDownload" class="secondary payment-qr-download" download>Download payment QR</a>
+        <small>In your UPI app, open the QR scanner and choose the saved image from Photos, Gallery or Downloads if your app supports it.</small>
+      </section>
       <form id="bookingForm">
         <div id="googleSignUp" class="google-signup" hidden>
           <div id="googleButton"></div>
+          <small id="googleLookupHint">Sign in to open a ticket booked with your Google email on any device.</small>
           <p id="googleAccount" class="muted" hidden></p>
           <button id="googleReset" class="secondary" type="button" hidden>Use another email</button>
         </div>
+        <fieldset id="singleGuest">
         <label>Full name<input name="name" autocomplete="name" minlength="2" maxlength="100" required></label>
         <label>Email address<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
         <div class="form-pair">
@@ -44,16 +58,51 @@
             <label><input type="radio" name="food" value="Non-Veg" required>Non-vegetarian</label>
           </div>
         </fieldset>
-        <label class="check"><input type="checkbox" name="consent" required><span>I agree to the organizer using my details to manage my booking and event entry.</span></label>
+        </fieldset>
+        <fieldset id="groupFields" disabled hidden>
+          <label>Buyer email<input name="buyerEmail" type="email" autocomplete="email" maxlength="254" required><small>Each guest gets a QR sent to their own email address.</small></label>
+          <div id="groupGuests"></div>
+        </fieldset>
+        <fieldset id="initialReference" disabled hidden>
+          <label>12-digit UPI transaction reference<input name="reference" inputmode="numeric" pattern="[0-9 ]+" minlength="12" maxlength="24" autocomplete="off" required><small>Look for UTR or RRN in your payment receipt.</small></label>
+        </fieldset>
+        <label class="check"><input type="checkbox" name="consent" required><span>I agree to the organizer using the booking details to manage tickets and event entry.</span></label>
         <button class="primary" id="register" disabled>Continue to payment</button>
       </form>
+      <div id="accountTickets" hidden>
+        <label id="ticketChoice" hidden>Choose a ticket<select id="ticketSelect"></select></label>
+        <button id="accountReset" class="secondary" type="button" hidden>Use another Google account</button>
+      </div>
       <div id="bookingStatus" hidden>
         <p>Booking <strong id="bookingId"></strong></p>
+        <p id="guestTicketName" hidden></p>
         <p class="muted" id="paymentMessage"></p>
-        <button class="primary" id="pay" type="button">Pay with Razorpay</button>
+        <p class="muted" id="ticketHint" role="status" hidden></p>
+        <figure class="entry-ticket" id="entryTicket" hidden>
+          <img id="entryQr" alt="Your single-use entry QR code" width="260" height="260">
+          <figcaption>Show this QR at the entrance.</figcaption>
+        </figure>
+        <form id="claimForm" hidden>
+          <label>12-digit UPI transaction reference<input name="reference" inputmode="numeric" pattern="[0-9 ]+" minlength="12" maxlength="24" autocomplete="off" required></label>
+          <button class="primary" type="submit">Resubmit for verification</button>
+        </form>
+        <button class="primary" id="pay" type="button" hidden>Pay with Razorpay</button>
         <button class="secondary" id="refresh" type="button">Check payment status</button>
+        <button class="secondary" id="buyMore" type="button" hidden>Buy another ticket</button>
         <button class="secondary" id="reset" type="button" hidden>Start another booking</button>
       </div>
+      <template id="guestTemplate">
+        <fieldset class="group-guest">
+          <legend></legend>
+          <label>Full name<input name="name" minlength="2" maxlength="100" required></label>
+          <label>Email address<input name="email" type="email" maxlength="254" required></label>
+          <label>Mobile number<input name="phone" type="tel" maxlength="24" required></label>
+          <div class="form-pair">
+            <label>Gender<select name="gender" required><option value="">Select</option><option>Male</option><option>Female</option><option>Other</option><option>Prefer not to say</option></select></label>
+            <label>Food preference<select name="food" required><option value="">Select</option><option value="Veg">Vegetarian</option><option value="Non-Veg">Non-vegetarian</option></select></label>
+          </div>
+        </fieldset>
+      </template>
       <p id="status" class="status" role="status"></p>
     </section>
   </main>

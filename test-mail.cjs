@@ -32,5 +32,39 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=r
   const sent=fs.readFileSync(env.MAIL_LOG,'utf8').trim().split('\n').map(JSON.parse);assert.equal(sent.length,1);assert.equal(sent[0].to,'guest@test.local');assert.match(sent[0].qr,/^NYP3:[a-f0-9]{64}$/);
   const qr=await fetch('http://127.0.0.1:'+port+'/api/organizer/ticket?id='+b.id,{headers:{Cookie:cookie}});assert.equal(qr.status,200);assert.equal(await qr.text(),sent[0].qr);
   console.log('PASS (mock SMTP/QR adapters): no email before capture; email to registered recipient; one send; admin QR backup contains the same token.');
+  const guests=Array.from({length:4},(_,i)=>({
+    name:'Group Guest '+(i+1),email:'guest'+i+'@test.local',phone:'987654323'+i,food:i%2?'Veg':'Non-Veg',gender:'Other'
+  }));
+  await post('/api/bookings',{buyerEmail:'buyer@test.local',consent:true,tickets:[guests[0],guests[0]]},400);
+  await post('/api/bookings',{buyerEmail:'buyer@test.local',consent:true,tickets:[guests[0],{...guests[1],phone:'9876543210'}]},409);
+  const group=await post('/api/bookings',{buyerEmail:'buyer@test.local',consent:true,tickets:guests},201);
+  assert.equal(group.quantity,4);assert.equal(group.amount,1200);assert.equal(group.tickets.length,4);
+  const checkout=await post('/api/booking/order',{id:group.id,secret:group.secret});
+  assert.equal(checkout.amount,120000);
+  assert.equal((await post('/api/booking/order',{id:group.tickets[3].id,secret:group.secret})).orderId,checkout.orderId);
+  await post('/api/booking/ticket',{id:group.id,secret:group.secret},404);
+  const groupNotify=paymentId=>{
+    const body=JSON.stringify({event:'payment.captured',payload:{payment:{entity:{id:paymentId,order_id:checkout.orderId}}}});
+    const signature=require('node:crypto').createHmac('sha256',env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+    return fetch('http://127.0.0.1:'+port+'/api/razorpay/webhook',{
+      method:'POST',headers:{'X-Razorpay-Signature':signature},body
+    });
+  };
+  assert.equal((await groupNotify('pay_2WRONG')).status,503);
+  assert.equal((await groupNotify('pay_2OK')).status,200);
+  assert.equal((await groupNotify('pay_2OK')).status,200);
+  const paid=await post('/api/booking/status',{id:group.id,secret:group.secret});
+  assert.equal(paid.status,'PAID');
+  assert(paid.tickets.every(ticket=>ticket.status==='PAID' && ticket.emailState==='SENT'));
+  const groupMail=fs.readFileSync(env.MAIL_LOG,'utf8').trim().split('\n').map(JSON.parse).slice(1);
+  assert.equal(groupMail.length,4);
+  assert.equal(new Set(groupMail.map(mail=>mail.qr)).size,4);
+  assert.deepEqual(groupMail.map(mail=>mail.to).sort(),guests.map(guest=>guest.email).sort());
+  const scanned=await post('/api/organizer/scan',{token:groupMail[0].qr,admit:true});
+  assert.equal(scanned.status,'ADMITTED');
+  await post('/api/organizer/scan',{token:groupMail[0].qr,admit:true},409);
+  const second=await post('/api/organizer/scan',{token:groupMail[1].qr,admit:true});
+  assert.equal(second.status,'ADMITTED');
+  console.log('PASS: group booking rejects duplicates without partial records, one ₹1,200 capture, four unique QR emails, and individual one-time admission.');
  }finally{child.kill();await new Promise(r=>child.once('exit',r));fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
