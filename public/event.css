@@ -106,6 +106,5 @@
 
 .manual-payment { margin: 16px 0 20px; }
 .manual-payment h3 { margin: 0 0 8px; font-size: 1.15rem; }
-.payment-qr { display: block; width: min(100%, 280px); margin: 12px 0; }
-.payment-qr img { display: block; width: 100%; height: auto; border-radius: 8px; }
+.payment-qr { display: block; width: min(100%, 280px); height: auto; margin: 12px 0; border-radius: 8px; }
 .payment-qr-download { display: inline-block; border-radius: 10px; padding: 12px 16px; text-decoration: none; font-weight: 650; }

@@ -147,7 +147,7 @@ function showBooking(result, access = booking) {
   $('manualTotal').textContent = currency(result.amount || ticketPrice);
   $('claimForm').hidden = !manualMode || !pending || !ready;
   $('pay').disabled = !ready;
-  $('refresh').hidden = !pending && result.status !== 'REVIEW' && (!paid || result.emailState === 'SENT');
+  $('refresh').hidden = manualMode || (!pending && (!paid || result.emailState === 'SENT'));
   $('reset').hidden = result.status !== 'CANCELLED';
   $('buyMore').hidden = !paid;
   const messages = {
@@ -155,7 +155,7 @@ function showBooking(result, access = booking) {
       (manualMode ? ' · Submit your payment reference' : paymentMode === 'test' ? ' · Razorpay test checkout' : ' · Razorpay'),
     PAID: result.emailState === 'SENT' ? 'Your entry QR ticket was sent to your registered email.' :
       'Your entry ticket is confirmed. Contact the organizer if the ticket email hasn’t arrived.',
-    REVIEW: 'Payment reference received. We’ll email your entry ticket after an organizer verifies the payment.',
+    REVIEW: 'Payment reference received. Your booking status will update after an organizer verifies your payment. Once approved, we’ll email your entry QR.',
     CANCELLED: 'This booking was cancelled.'
   };
   $('paymentMessage').textContent = messages[result.status];
@@ -360,7 +360,6 @@ $('reset').addEventListener('click', () => {
       $('initialReference').hidden = $('initialReference').disabled = !ready;
       if (config.paymentQrUrl) {
         $('paymentQr').src = config.paymentQrUrl;
-        $('paymentQrLink').href = config.paymentQrUrl;
         $('paymentQrDownload').href = config.paymentQrUrl;
         $('paymentQrDownload').download = config.paymentQrName;
         $('manualPayment').hidden = false;
